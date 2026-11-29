@@ -286,12 +286,15 @@ void ScheduleOff(uint8_t id, uint8_t velocity) {
       }
     } else {                                                          //if the note is OFF
       if (lastScheduledState) {                                       //if last scheduled state is ON
-        if (lastScheduledAt < TD - mySettings.ACTIVATION_DURATION) {  //there is sufficient time to schedule the activation of the note
+        unsigned long holdAt;
+        const bool holdConflictsWithRelease =
+            note.getPendingActivationHoldAt(now, holdAt) && holdAt >= TD;
+        if (lastScheduledAt < TD - mySettings.ACTIVATION_DURATION && !holdConflictsWithRelease) {
           note.scheduleOff(TD);                                       //schedule the deactivation normally
 #ifdef SERIAL_DEBUG_SCHEDULE
           Serial.println("OFF: NoteState = OFF, LastSched = ON, sufficient time for activation");
 #endif
-        } else {                                                        //there is insufficient time to schedule the activation
+        } else {                                                        //the full activation does not fit before release
           if (lastScheduledAt < TD - mySettings.BOUNCEBACK_DURATION) {  //if there is sufficient time to schedule a bounceback
             int oldPwm = note.getOldPWM(2);                             //we save out the oldPwm value from the activation command before we delete it
             unsigned long oldTD = note.eraseCommands(3);                                      //delete the latest activation command
