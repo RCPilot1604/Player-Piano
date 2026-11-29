@@ -29,4 +29,4 @@ The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE back
 
 ## Branch-specific behavior
 
-Received-note logging is enabled. In the idle/last-scheduled-off case, `ScheduleOn` has a trailing unconditional enqueue in addition to conditional enqueues. `branch-sticky-key-debug` changes this path.
+Received-note logging is enabled. When a key is idle with a pending release or bounceback, `ScheduleOn` queues the next strike only if the preceding stroke leaves enough time for it.
