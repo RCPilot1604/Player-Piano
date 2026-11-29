@@ -5,15 +5,17 @@ std::vector<Commands> &Note::returnCommands(){
 }
 
 unsigned long Note::eraseCommands(uint8_t index){
-  auto vend = commandList.rend();
-  unsigned long td = 0;
-  for(auto it = commandList.rbegin(); it != vend; it++){
-    td = it->getRunAt();
-    commandList.erase(std::next(it).base());
-    index--;
-    if(index==0) break;
+  if (index == 0 || commandList.empty()) {
+    return 0;
   }
-  return td;
+
+  const auto count = index < commandList.size() ? index : commandList.size();
+  const auto first = commandList.end() - count;
+  const unsigned long startAt = first->getRunAt();
+  commandList.erase(first, commandList.end());
+  return startAt;
+}
+
 bool Note::getPendingActivationHoldAt(unsigned long now, unsigned long &holdAt) {
   if (!lastScheduledState || isLastScheduledBB || lastScheduledAt < now || commandList.size() < 3) {
     return false;
