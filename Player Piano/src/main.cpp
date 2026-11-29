@@ -390,28 +390,28 @@ void setup() {
 
 #ifdef PCA_CONNECTED
   #ifdef BOARD_ONE
-    board_one.begin(PCA9635_MODE1_NONE, PCA9635_MODE2_TOTEMPOLE);
-    board_one.setLedDriverMode(PCA9635_LEDPWM);
+    board_one.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
+    board_one.setLedDriverModeAll(PCA963X_LEDPWM);
   #endif
   #ifdef BOARD_TWO
-    board_two.begin(PCA9635_MODE1_NONE, PCA9635_MODE2_TOTEMPOLE);
-    board_two.setLedDriverMode(PCA9635_LEDPWM);
+    board_two.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
+    board_two.setLedDriverModeAll(PCA963X_LEDPWM);
   #endif
   #ifdef BOARD_THREE
-    board_three.begin(PCA9635_MODE1_NONE, PCA9635_MODE2_TOTEMPOLE);
-    board_three.setLedDriverMode(PCA9635_LEDPWM);
+    board_three.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
+    board_three.setLedDriverModeAll(PCA963X_LEDPWM);
   #endif
   #ifdef BOARD_FOUR
-    board_four.begin(PCA9635_MODE1_NONE, PCA9635_MODE2_TOTEMPOLE);
-    board_four.setLedDriverMode(PCA9635_LEDPWM);
+    board_four.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
+    board_four.setLedDriverModeAll(PCA963X_LEDPWM);
   #endif
   #ifdef BOARD_FIVE
-    board_five.begin(PCA9635_MODE1_NONE, PCA9635_MODE2_TOTEMPOLE);
-    board_five.setLedDriverMode(PCA9635_LEDPWM);
+    board_five.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
+    board_five.setLedDriverModeAll(PCA963X_LEDPWM);
   #endif
   #ifdef BOARD_SIX
-    board_six.begin(PCA9635_MODE1_NONE, PCA9635_MODE2_TOTEMPOLE);
-    board_six.setLedDriverMode(PCA9635_LEDPWM);
+    board_six.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
+    board_six.setLedDriverModeAll(PCA963X_LEDPWM);
   #endif
   //add more boards
   delay(100);
