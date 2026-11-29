@@ -5,6 +5,7 @@
 #include <iterator>
 #include "Settings.h"
 #include "Commands.h"
+#include "PlaybackClock.h"
 
 #ifndef NOTE_H
 #define NOTE_H
@@ -18,32 +19,32 @@ class Note{
     
     bool noteState;
     bool lastScheduledState; //the state of the last scheduled note (ON/OFF)
-    unsigned long lastScheduledAt; //The timestamp of when a note was last scheduled
+    uint64_t lastScheduledAt; //The timestamp of when a note was last scheduled
     bool isLastScheduledBB; 
     
   public:
     Note(Settings &mySettings, uint8_t midiId, uint8_t maxVelocity, uint8_t minVelocity) 
-    : mySettings(mySettings), midiId(midiId), maxVelocity(maxVelocity), minVelocity(minVelocity), noteState(false), lastScheduledState(false), lastScheduledAt(millis()), isLastScheduledBB(false) {}
+    : mySettings(mySettings), midiId(midiId), maxVelocity(maxVelocity), minVelocity(minVelocity), noteState(false), lastScheduledState(false), lastScheduledAt(playbackMillis()), isLastScheduledBB(false) {}
 
     std::vector<Commands> &returnCommands();
     
-    void scheduleOn(uint8_t vel, unsigned long TD);
-    void scheduleOff(unsigned long TD);
-    void scheduleBB(int pwm, unsigned long TD);
-    bool getPendingActivationHoldAt(unsigned long now, unsigned long &holdAt);
+    void scheduleOn(uint8_t vel, uint64_t TD);
+    void scheduleOff(uint64_t TD);
+    void scheduleBB(int pwm, uint64_t TD);
+    bool getPendingActivationHoldAt(uint64_t now, uint64_t &holdAt);
     int getOldPWM(uint8_t index);
-    unsigned long getTD(uint8_t index);
-    unsigned long eraseCommands(uint8_t index);
+    uint64_t getTD(uint8_t index);
+    uint64_t eraseCommands(uint8_t index);
     
     void setNoteState(bool state);
     bool getNoteState();
     bool getLastBounceBackState();
     void setLastBounceBackState(bool state);
     
-    void setLastScheduledState(bool state, unsigned long timenow);
+    void setLastScheduledState(bool state, uint64_t timenow);
     bool getLastScheduledState();
     
-    unsigned long getLastScheduledAt();
+    uint64_t getLastScheduledAt();
     //set last scheduled at is handled by setLastScheduledState
     
     uint8_t getMidiId();

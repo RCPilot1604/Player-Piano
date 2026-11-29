@@ -1,7 +1,13 @@
 #include <Arduino.h>
 
+#ifdef PIANO_WEBSOCKET
+#include "WebPlayback.h"
+#else
 #include <BLEMIDI_Transport.h>
 #include <hardware/BLEMIDI_ESP32_NimBLE.h>
+#endif
+
+#include "PlaybackClock.h"
 
 #include <algorithm>
 #include <vector>
@@ -13,7 +19,9 @@
 
 Settings mySettings;  //create a settings object
 
- #define SERIAL_DEBUG_RECEIVED
+#ifndef PIANO_WEBSOCKET
+#define SERIAL_DEBUG_RECEIVED
+#endif
 //#define SERIAL_DEBUG_SCHEDULE
 // #define SERIAL_DEBUG_COMMAND
 // #define SERIAL_DEBUG_NOTECOUNTER
@@ -53,7 +61,9 @@ Settings mySettings;  //create a settings object
   #endif
 #endif
 
+#ifndef PIANO_WEBSOCKET
 BLEMIDI_CREATE_INSTANCE("Player Piano", MIDI)
+#endif
 
 std::vector<Note> notes;  //create a vector of type Note object. This stores the STATE OF INDIVIDUAL NOTES
 
@@ -70,15 +80,13 @@ void OnConnected() {
 void OnDisconnected() {
   digitalWrite(LED_BUILTIN, LOW);
 }
-void ScheduleOn(uint8_t id, uint8_t velocity) {
-  if (mySettings.MIN_NOTE_ID <= id && id <= mySettings.MAX_NOTE_ID) {  //check to see if the note id is within range, else do nothing
-    Note &note = *(find_if(begin(notes), end(notes), [&id](Note note) {
-      return note.getMidiId() == id;
-    }));  //find the note by ID
+void ScheduleOn(uint8_t id, uint8_t velocity, uint64_t TD) {
+  if (id >= mySettings.MIN_NOTE_ID && id <= mySettings.MAX_NOTE_ID &&
+      static_cast<size_t>(id - mySettings.MIN_NOTE_ID) < notes.size()) {
+    Note &note = notes[id - mySettings.MIN_NOTE_ID];
     bool noteState = note.getNoteState();
     bool lastScheduledState = note.getLastScheduledState();
-    unsigned long lastScheduledAt = note.getLastScheduledAt();
-    unsigned long TD = millis() + mySettings.DELAY_TIME;
+    uint64_t lastScheduledAt = note.getLastScheduledAt();
     bool isPreviousNoteBB = note.getLastBounceBackState(); //find out if the last scheduled note is a bounceback note
   
 // #ifdef SERIAL_DEBUG_SCHEDULE
@@ -98,7 +106,7 @@ void ScheduleOn(uint8_t id, uint8_t velocity) {
     if (noteState) {                                                //if note is ON (note is being played)
       if (lastScheduledState) {                                     //if last scheduled state is ON
         assert(isPreviousNoteBB == false);                          //if last scheduled state is ON, then the last scheduled note cannot be a BB
-        if (lastScheduledAt < millis()) {                           //the last scheduled state has already been executed
+        if (lastScheduledAt < playbackMillis()) {                           //the last scheduled state has already been executed
           note.scheduleOff(TD - mySettings.DEACTIVATION_DURATION);  //schedule a deactivation just in time for the new activation
           note.scheduleOn(velocity, TD);                            //schedule the activation for the new note normally
 #ifdef SERIAL_DEBUG_SCHEDULE
@@ -118,7 +126,7 @@ void ScheduleOn(uint8_t id, uint8_t velocity) {
               if (lastScheduledAt < TD - mySettings.BOUNCEBACK_DURATION) {
                 //there is sufficient time for a bounceback
                 int oldPwm = note.getOldPWM(2);  //get the old activation PWM; note that we substract 2 because the velocity phase is 2nd last command
-                unsigned long oldTD = note.eraseCommands(3);           //erase the activation command
+                uint64_t oldTD = note.eraseCommands(3);           //erase the activation command
                 note.scheduleBB(oldPwm, oldTD); //get the initial time of the activation command and schedule BB at that time
                 note.scheduleOn(velocity, TD);
     #ifdef SERIAL_DEBUG_SCHEDULE
@@ -179,7 +187,7 @@ void ScheduleOn(uint8_t id, uint8_t velocity) {
           } else {  //there is sufficient time to schedule a bounceback
             //we go ahead and schedule a bounceback
             int oldPwm = note.getOldPWM(2);            //we save out the old PWM value before we delete it
-            unsigned long oldTD = note.eraseCommands(3);                     //delete the latest activation command (delete the last 3 -> Surge, Velocity, Holding)
+            uint64_t oldTD = note.eraseCommands(3);                     //delete the latest activation command (delete the last 3 -> Surge, Velocity, Holding)
             note.scheduleBB(oldPwm, oldTD);   //schedule a bounceback to replace the initial activation
             note.scheduleOn(velocity, TD);
 #ifdef SERIAL_DEBUG_SCHEDULE
@@ -188,7 +196,7 @@ void ScheduleOn(uint8_t id, uint8_t velocity) {
           }
         }
       } else {                             //the last scheduled state is OFF
-        if (lastScheduledAt < millis()) {  //if the off command has already been executed (i.e there is no further off command scheduled)
+        if (lastScheduledAt < playbackMillis()) {  //if the off command has already been executed (i.e there is no further off command scheduled)
 #ifdef SERIAL_DEBUG_SCHEDULE
           Serial.println("ON: NoteState = OFF, LastSched = OFF, last scheduled cmd has already been executed");
 #endif
@@ -197,7 +205,7 @@ void ScheduleOn(uint8_t id, uint8_t velocity) {
           if(!isPreviousNoteBB){ //if the previous note is not a bounceback command
             if (lastScheduledAt > TD - mySettings.DEACTIVATION_DURATION) {                //there is insufficient time for the note to deactivate
               int oldPwm = note.getOldPWM(3);                                             //we save out the old PWM value before we delete it
-              unsigned long oldTD = note.eraseCommands(4);                                                      //delete the latest deactivation command AND the activation command
+              uint64_t oldTD = note.eraseCommands(4);                                                      //delete the latest deactivation command AND the activation command
               note.scheduleBB(oldPwm, oldTD);  //schedule a bounceback to replace the initial activation
   #ifdef SERIAL_DEBUG_SCHEDULE
               Serial.println("ON: NoteState = OFF, LastSched = OFF, act+deact command scheduled, no time for note to deactivate");
@@ -231,16 +239,14 @@ void ScheduleOn(uint8_t id, uint8_t velocity) {
 #endif
   }
 }
-void ScheduleOff(uint8_t id, uint8_t velocity) {
-  if (mySettings.MIN_NOTE_ID <= id && id <= mySettings.MAX_NOTE_ID) {  //check to see if the note id is within range, else do nothing
-    Note &note = *(find_if(begin(notes), end(notes), [&id](Note note) {
-      return note.getMidiId() == id;
-    }));  //find the note by ID
+void ScheduleOff(uint8_t id, uint64_t TD) {
+  if (id >= mySettings.MIN_NOTE_ID && id <= mySettings.MAX_NOTE_ID &&
+      static_cast<size_t>(id - mySettings.MIN_NOTE_ID) < notes.size()) {
+    Note &note = notes[id - mySettings.MIN_NOTE_ID];
     bool noteState = note.getNoteState();
     bool lastScheduledState = note.getLastScheduledState();
-    unsigned long lastScheduledAt = note.getLastScheduledAt();
-    const unsigned long now = millis();
-    unsigned long TD = now + mySettings.DELAY_TIME;
+    uint64_t lastScheduledAt = note.getLastScheduledAt();
+    const uint64_t now = playbackMillis();
 
 // #ifdef SERIAL_DEBUG_SCHEDULE
 //     Serial.print(millis());
@@ -259,7 +265,7 @@ void ScheduleOff(uint8_t id, uint8_t velocity) {
 
     if (noteState) {             //if note is ON (note is being played)
       if (lastScheduledState) {  //if last scheduled state is ON
-        if (lastScheduledAt < millis()) {
+        if (lastScheduledAt < playbackMillis()) {
 #ifdef SERIAL_DEBUG_SCHEDULE
           Serial.println("OFF: NoteState = ON, LastSched = ON, last scheduled cmd has alr been executed");
 #endif
@@ -271,7 +277,7 @@ void ScheduleOff(uint8_t id, uint8_t velocity) {
 #endif
         } else {
           int oldPwm = note.getOldPWM(2);  //we save out the old PWM value before we delete it
-          unsigned long oldTD = note.eraseCommands(3);
+          uint64_t oldTD = note.eraseCommands(3);
           note.scheduleBB(oldPwm, oldTD);  //schedule a bounceback to replace the initial activation
 #ifdef SERIAL_DEBUG_SCHEDULE
           Serial.println("OFF: NoteState = ON, LastSched = ON, sufficient time for bounceback");
@@ -286,7 +292,7 @@ void ScheduleOff(uint8_t id, uint8_t velocity) {
       }
     } else {                                                          //if the note is OFF
       if (lastScheduledState) {                                       //if last scheduled state is ON
-        unsigned long holdAt;
+        uint64_t holdAt;
         const bool holdConflictsWithRelease =
             note.getPendingActivationHoldAt(now, holdAt) && holdAt >= TD;
         if (lastScheduledAt < TD - mySettings.ACTIVATION_DURATION && !holdConflictsWithRelease) {
@@ -297,7 +303,7 @@ void ScheduleOff(uint8_t id, uint8_t velocity) {
         } else {                                                        //the full activation does not fit before release
           if (lastScheduledAt < TD - mySettings.BOUNCEBACK_DURATION) {  //if there is sufficient time to schedule a bounceback
             int oldPwm = note.getOldPWM(2);                             //we save out the oldPwm value from the activation command before we delete it
-            unsigned long oldTD = note.eraseCommands(3);                                      //delete the latest activation command
+            uint64_t oldTD = note.eraseCommands(3);                                      //delete the latest activation command
             note.scheduleBB(oldPwm, oldTD);                   //schedule a bounceback command to play the note quickly
 #ifdef SERIAL_DEBUG_SCHEDULE
             Serial.println("OFF: NoteState = OFF, LastSched = ON, sufficient time for bounceback");
@@ -336,7 +342,7 @@ void OnNoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
   //when a NoteOn is detected, we want to attempt to schedule it
   //DO NOT SCHEDULE if canSendBLE is false
   if (LCDisplay.canSendBLE) {
-    ScheduleOn(note, velocity);
+    ScheduleOn(note, velocity, playbackMillis() + mySettings.DELAY_TIME);
   } else {
 #ifdef SERIAL_DEBUG_SCHEDULE
     Serial.println("canSendBLE is false, CANNOT schedule!");
@@ -355,7 +361,7 @@ void OnNoteOff(uint8_t channel, uint8_t note, uint8_t velocity) {
   Serial.println(velocity);
 #endif
   if (LCDisplay.canSendBLE) {
-    ScheduleOff(note, velocity);
+    ScheduleOff(note, playbackMillis() + mySettings.DELAY_TIME);
   } else {
 #ifdef SERIAL_DEBUG_SCHEDULE
     Serial.println("canSendBLE is false, CANNOT schedule!");
@@ -364,7 +370,11 @@ void OnNoteOff(uint8_t channel, uint8_t note, uint8_t velocity) {
 }
 
 void setup() {
+#ifdef PIANO_PLAYBACK_TRACE
+  Serial.begin(460800);
+#else
   Serial.begin(115200);
+#endif
   Serial.println("Ready");
   //Setup I2C
   Wire.begin(21,22);
@@ -381,12 +391,14 @@ void setup() {
   ESP_REG(0x3FF49028) = (uint32_t)0x2E00;
   digitalWrite(mySettings.SOLENOID_ON_PIN, LOW);
 
+#ifndef PIANO_WEBSOCKET
   MIDI.begin(MIDI_CHANNEL_OMNI);
 
   BLEMIDI.setHandleConnected(OnConnected);
   BLEMIDI.setHandleDisconnected(OnDisconnected);
   MIDI.setHandleNoteOn(OnNoteOn);
   MIDI.setHandleNoteOff(OnNoteOff);
+#endif
 
 #ifdef PCA_CONNECTED
   #ifdef BOARD_ONE
@@ -477,24 +489,89 @@ void setup() {
   Serial.println(allBoardsConnected ? "ON" : "OFF");
 #endif
 #endif
+#ifdef PIANO_WEBSOCKET
+  webPlayback::begin();
+#endif
 }
+void writeNotePwm(uint8_t midiId, uint8_t pwm) {
+#ifdef PCA_CONNECTED
+#ifdef BOARD_ONE
+  if (midiId >= mySettings.BOARD_1_MIN_ID && midiId <= mySettings.BOARD_1_MAX_ID) {
+    board_one.write1(mySettings.BOARD_1_MAX_ID - midiId, pwm);
+    return;
+  }
+#endif
+#ifdef BOARD_TWO
+  if (midiId >= mySettings.BOARD_2_MIN_ID && midiId <= mySettings.BOARD_2_MAX_ID) {
+    board_two.write1(mySettings.BOARD_2_MAX_ID - midiId, pwm);
+    return;
+  }
+#endif
+#ifdef BOARD_THREE
+  if (midiId >= mySettings.BOARD_3_MIN_ID && midiId <= mySettings.BOARD_3_MAX_ID) {
+    board_three.write1(mySettings.BOARD_3_MAX_ID - midiId, pwm);
+    return;
+  }
+#endif
+#ifdef BOARD_FOUR
+  if (midiId >= mySettings.BOARD_4_MIN_ID && midiId <= mySettings.BOARD_4_MAX_ID) {
+    board_four.write1(mySettings.BOARD_4_MAX_ID - midiId, pwm);
+    return;
+  }
+#endif
+#ifdef BOARD_FIVE
+  if (midiId >= mySettings.BOARD_5_MIN_ID && midiId <= mySettings.BOARD_5_MAX_ID) {
+    board_five.write1(mySettings.BOARD_5_MAX_ID - midiId, pwm);
+    return;
+  }
+#endif
+#ifdef BOARD_SIX
+  if (midiId >= mySettings.BOARD_6_MIN_ID && midiId <= mySettings.BOARD_6_MAX_ID) {
+    board_six.write1(mySettings.BOARD_6_MAX_ID - midiId, pwm);
+    return;
+  }
+#endif
+#endif
+}
+
+#ifdef PIANO_WEBSOCKET
+void ReleasePlayback() {
+  const uint64_t now = playbackMillis();
+  for (Note &note : notes) {
+    if (note.getNoteState()) {
+      webPlayback::recordOutput(note.getMidiId(), 0, now);
+      writeNotePwm(note.getMidiId(), 0);
+    }
+    note.returnCommands().clear();
+    note.setNoteState(false);
+    note.setLastScheduledState(false, now);
+    note.setLastBounceBackState(false);
+  }
+}
+#endif
+
 void loop() {
   // put your main code here, to run repeatedly:
+#ifdef PIANO_WEBSOCKET
+  webPlayback::poll(mySettings, LCDisplay.canSendBLE);
+#else
   MIDI.read();
+#endif
   counter = 0;                                              //reset the counter
+  const uint64_t now = playbackMillis();
   for (auto it = notes.begin(); it != notes.end(); it++) {  //iterate through the vector of notes
     //declare variables we will be using
     uint8_t midiId = it->getMidiId();  //we need the midiId for a bunch of things
     boolean noteState = it->getNoteState();
     boolean lastScheduledState = it->getLastScheduledState();
-    unsigned long lastScheduledAt = it->getLastScheduledAt();
+    uint64_t lastScheduledAt = it->getLastScheduledAt();
 
     //count current number of notes that are on and check for notes that have timed out
     if (noteState) {
       counter++;
-      if (lastScheduledState && millis() > lastScheduledAt && (millis() - lastScheduledAt) > mySettings.NOTE_TIMEOUT) {
+      if (lastScheduledState && now > lastScheduledAt && now - lastScheduledAt > mySettings.NOTE_TIMEOUT) {
         //if the last scheduled state is ON i.e it is not scheduled to turn off AND the last time it was turned on was more than 10s ago:
-        it->scheduleOff(millis() + mySettings.DELAY_TIME);  //schedule an off command to turn the note off
+        it->scheduleOff(now + mySettings.DELAY_TIME);  //schedule an off command to turn the note off
 #ifdef SERIAL_DEBUG_COMMAND
         Serial.print("Note: ");
         Serial.print(midiId);
@@ -506,114 +583,18 @@ void loop() {
     }
 
     std::vector<Commands> &noteCommands = it->returnCommands();
-    for (auto i = noteCommands.begin(); i != noteCommands.end(); i++) {  //iterate through vector of commands pertaining to that note
-      unsigned long runAt = i->getRunAt();
-      int pwm = i->getPwm();
-      if (runAt <= millis()) {
-        #ifdef BOARD_ONE
-        if (midiId >= mySettings.BOARD_1_MIN_ID && midiId <= mySettings.BOARD_1_MAX_ID) {
-          int note_id = mySettings.BOARD_1_MAX_ID - midiId;
-          #ifdef SERIAL_DEBUG_COMMAND
-            Serial.print("Writing PWM: ");
-            Serial.print(pwm);
-            Serial.print(" to Board 1 Channel: ");
-            Serial.println(note_id);
-          #endif
-          #ifdef PCA_CONNECTED
-            board_one.write1(note_id, pwm);
-          #endif
-        } else
-        #endif
-        #ifdef BOARD_TWO
-           if (midiId >= mySettings.BOARD_2_MIN_ID && midiId <= mySettings.BOARD_2_MAX_ID) {
-              int note_id = mySettings.BOARD_2_MAX_ID - midiId;
-              #ifdef SERIAL_DEBUG_COMMAND
-                        Serial.print("Writing PWM: ");
-                        Serial.print(pwm);
-                        Serial.print(" to Board 2 Channel: ");
-                        Serial.println(note_id);
-              #endif
-              #ifdef PCA_CONNECTED
-                board_two.write1(note_id, pwm);
-              #endif
-          } else
-        #endif
-        #ifdef BOARD_THREE
-          if (midiId >= mySettings.BOARD_3_MIN_ID && midiId <= mySettings.BOARD_3_MAX_ID) {
-            int note_id = mySettings.BOARD_3_MAX_ID - midiId;
-            #ifdef SERIAL_DEBUG_COMMAND
-                      Serial.print("Writing PWM: ");
-                      Serial.print(pwm);
-                      Serial.print(" to Board 3 Channel: ");
-                      Serial.println(note_id);
-            #endif
-            #ifdef PCA_CONNECTED
-              board_three.write1(note_id, pwm);
-            #endif
-            } else
-        #endif
-        #ifdef BOARD_FOUR
-         if (midiId >= mySettings.BOARD_4_MIN_ID && midiId <= mySettings.BOARD_4_MAX_ID) {
-            int note_id = mySettings.BOARD_4_MAX_ID - midiId;
-            #ifdef SERIAL_DEBUG_COMMAND
-                      Serial.print("Writing PWM: ");
-                      Serial.print(pwm);
-                      Serial.print(" to Board 4 Channel: ");
-                      Serial.println(note_id);
-            #endif
-            #ifdef PCA_CONNECTED
-              board_four.write1(note_id, pwm);
-            #endif
-        } else 
-        #endif
-        #ifdef BOARD_FIVE
-        if (midiId >= mySettings.BOARD_5_MIN_ID && midiId <= mySettings.BOARD_5_MAX_ID) {
-            int note_id = mySettings.BOARD_5_MAX_ID - midiId;
-            #ifdef SERIAL_DEBUG_COMMAND
-                      Serial.print("Writing PWM: ");
-                      Serial.print(pwm);
-                      Serial.print(" to Board 5 Channel: ");
-                      Serial.println(note_id);
-            #endif
-            #ifdef PCA_CONNECTED
-              board_five.write1(note_id, pwm);
-            #endif
-        } else 
-        #endif
-        #ifdef BOARD_SIX
-        if (midiId >= mySettings.BOARD_6_MIN_ID && midiId <= mySettings.BOARD_6_MAX_ID) {
-            int note_id = mySettings.BOARD_6_MAX_ID - midiId;
-            #ifdef SERIAL_DEBUG_COMMAND
-                      Serial.print("Writing PWM: ");
-                      Serial.print(pwm);
-                      Serial.print(" to Board 6 Channel: ");
-                      Serial.println(note_id);
-            #endif
-            #ifdef PCA_CONNECTED
-              board_six.write1(note_id, pwm);
-            #endif
-        } else 
-        #endif
-        if(true){
-          ; //do nothing
-        }
-
-        it->setNoteState(pwm > mySettings.MIN_PWM);
-
-#ifdef SERIAL_DEBUG_COMMAND
-        Serial.print(millis());
-        Serial.print(" - RUN CMD: midiId - ");
-        Serial.print(midiId);
-        Serial.print(" , pwm - ");
-        Serial.println(pwm);
-        Serial.print(millis());
-        Serial.print(" - NOTE STATE: Id - ");
-        Serial.print(midiId);
-        Serial.print(" State - ");
-        Serial.println(it->getNoteState());
-#endif
-        noteCommands.erase(i--);  //erase the command that has just been executed
+    for (auto command = noteCommands.begin(); command != noteCommands.end();) {
+      if (command->getRunAt() > playbackMillis()) {
+        ++command;
+        continue;
       }
+      const uint8_t pwm = command->getPwm();
+#ifdef PIANO_WEBSOCKET
+      webPlayback::recordOutput(midiId, pwm, command->getRunAt());
+#endif
+      writeNotePwm(midiId, pwm);
+      it->setNoteState(pwm > mySettings.MIN_PWM);
+      command = noteCommands.erase(command);
     }
   }
 
@@ -625,6 +606,9 @@ void loop() {
   }
 #endif
 
+#ifdef PIANO_WEBSOCKET
+  webPlayback::finishFrame();
+#endif
   //display
   LCDisplay.runProcesses();
 

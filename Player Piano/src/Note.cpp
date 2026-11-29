@@ -4,19 +4,19 @@ std::vector<Commands> &Note::returnCommands(){
   return this->commandList;
 }
 
-unsigned long Note::eraseCommands(uint8_t index){
+uint64_t Note::eraseCommands(uint8_t index){
   if (index == 0 || commandList.empty()) {
     return 0;
   }
 
   const auto count = index < commandList.size() ? index : commandList.size();
   const auto first = commandList.end() - count;
-  const unsigned long startAt = first->getRunAt();
+  const uint64_t startAt = first->getRunAt();
   commandList.erase(first, commandList.end());
   return startAt;
 }
 
-bool Note::getPendingActivationHoldAt(unsigned long now, unsigned long &holdAt) {
+bool Note::getPendingActivationHoldAt(uint64_t now, uint64_t &holdAt) {
   if (!lastScheduledState || isLastScheduledBB || lastScheduledAt < now || commandList.size() < 3) {
     return false;
   }
@@ -33,7 +33,7 @@ bool Note::getPendingActivationHoldAt(unsigned long now, unsigned long &holdAt) 
   holdAt = hold->getRunAt();
   return true;
 }
-void Note::scheduleOn(uint8_t vel, unsigned long TD){
+void Note::scheduleOn(uint8_t vel, uint64_t TD){
   if(vel > mySettings.MIDI_MIN_VELOCITY){ //velocity has to be larger than the MIN_VELOCITY
     uint8_t scaledVel = calculateVelocity(vel);
     int velocityDuration = round(((-25 * scaledVel) / (double)127) + mySettings.VELOCITY_DURATION); //the minimum delay is VELOCITY_DURATION - 25 
@@ -45,12 +45,12 @@ void Note::scheduleOn(uint8_t vel, unsigned long TD){
     setLastBounceBackState(false);
   }
 }
-void Note::scheduleOff(unsigned long TD){
+void Note::scheduleOff(uint64_t TD){
   commandList.push_back(Commands(mySettings.MIN_PWM,TD));
   setLastScheduledState(false, TD);
   setLastBounceBackState(false);
 }
-void Note::scheduleBB(int pwm, unsigned long TD){
+void Note::scheduleBB(int pwm, uint64_t TD){
   //Serial.println("Schedule Bounce Back");
   commandList.push_back(Commands(mySettings.BB_ON_PWM, TD)); //schedule the command for high current rush
   commandList.push_back(Commands(pwm, TD+mySettings.BB_STARTUP_DURATION)); //schedule the command for velocity stroke
@@ -96,7 +96,7 @@ boolean Note::getLastBounceBackState(){
 void Note::setLastBounceBackState(bool state){
   this->isLastScheduledBB = state;
 }
-unsigned long Note::getLastScheduledAt(){
+uint64_t Note::getLastScheduledAt(){
   return this->lastScheduledAt;
 }
 
@@ -104,7 +104,7 @@ boolean Note::getLastScheduledState(){
   return this->lastScheduledState;
 }
   
-void Note::setLastScheduledState(bool state, unsigned long timenow){
+void Note::setLastScheduledState(bool state, uint64_t timenow){
   this->lastScheduledState = state;
   this->lastScheduledAt = timenow;
 }
