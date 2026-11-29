@@ -30,6 +30,7 @@ class Note{
     void scheduleOn(uint8_t vel, unsigned long TD);
     void scheduleOff(unsigned long TD);
     void scheduleBB(int pwm, unsigned long TD);
+    bool getPendingActivationHoldAt(unsigned long now, unsigned long &holdAt);
     int getOldPWM(uint8_t index);
     unsigned long getTD(uint8_t index);
     unsigned long eraseCommands(uint8_t index);

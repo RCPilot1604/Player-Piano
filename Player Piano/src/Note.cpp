@@ -14,6 +14,10 @@ unsigned long Note::eraseCommands(uint8_t index){
     if(index==0) break;
   }
   return td;
+bool Note::getPendingActivationHoldAt(unsigned long now, unsigned long &holdAt) {
+  if (!lastScheduledState || isLastScheduledBB || lastScheduledAt < now || commandList.size() < 3) {
+    return false;
+  }
 }
 void Note::scheduleOn(uint8_t vel, unsigned long TD){
   if(vel > mySettings.MIDI_MIN_VELOCITY){ //velocity has to be larger than the MIN_VELOCITY
