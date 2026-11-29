@@ -20,6 +20,18 @@ bool Note::getPendingActivationHoldAt(unsigned long now, unsigned long &holdAt) 
   if (!lastScheduledState || isLastScheduledBB || lastScheduledAt < now || commandList.size() < 3) {
     return false;
   }
+
+  const auto surge = commandList.end() - 3;
+  const auto velocity = surge + 1;
+  const auto hold = surge + 2;
+  if (surge->getRunAt() != lastScheduledAt || surge->getPwm() != mySettings.ON_PWM ||
+      velocity->getRunAt() != lastScheduledAt + mySettings.STARTUP_DURATION ||
+      hold->getRunAt() < velocity->getRunAt() || hold->getPwm() != mySettings.HOLD_PWM) {
+    return false;
+  }
+
+  holdAt = hold->getRunAt();
+  return true;
 }
 void Note::scheduleOn(uint8_t vel, unsigned long TD){
   if(vel > mySettings.MIDI_MIN_VELOCITY){ //velocity has to be larger than the MIN_VELOCITY
