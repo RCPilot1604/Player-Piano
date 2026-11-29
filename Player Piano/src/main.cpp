@@ -239,7 +239,8 @@ void ScheduleOff(uint8_t id, uint8_t velocity) {
     bool noteState = note.getNoteState();
     bool lastScheduledState = note.getLastScheduledState();
     unsigned long lastScheduledAt = note.getLastScheduledAt();
-    unsigned long TD = millis() + mySettings.DELAY_TIME;
+    const unsigned long now = millis();
+    unsigned long TD = now + mySettings.DELAY_TIME;
 
 // #ifdef SERIAL_DEBUG_SCHEDULE
 //     Serial.print(millis());
