@@ -57,7 +57,7 @@ void Note::scheduleBB(int pwm, unsigned long TD){
   if(mySettings.BB_HOLD_DURATION > 0){ //only schedule a HOLD if it is greater than 0
     commandList.push_back(Commands(mySettings.HOLD_PWM, TD+mySettings.BB_STARTUP_DURATION+mySettings.BB_VELOCITY_DURATION)); //schedule holding command
   }
-  commandList.push_back(Commands(mySettings.getMinDPWM(), TD+mySettings.BOUNCEBACK_DURATION)); //immediately shedule a deactivation to bounce back
+  commandList.push_back(Commands(mySettings.MIN_PWM, TD+mySettings.BOUNCEBACK_DURATION)); //release the key after the bounceback
   setLastScheduledState(false, TD+mySettings.BOUNCEBACK_DURATION);
   setLastBounceBackState(true);
 }
