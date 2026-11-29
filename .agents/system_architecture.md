@@ -8,7 +8,7 @@ The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE back
 
 1. The input handler passes Note On and Note Off to `ScheduleOn` and `ScheduleOff` in `main.cpp`. The scheduler checks the MIDI range and uses a `millis()` lookahead. It chooses ordinary strikes and releases, adjusts queued timing, substitutes a bounceback, or drops events based on the current and scheduled state of the note.
 2. Each `Note` holds its own scheduled PWM steps. The Arduino loop scans those steps, sends due values to the selected PCA9635 board, updates logical key state, and removes executed steps. It also schedules a release for notes left on past the configured timeout.
-3. The PCA9635 drives the MOSFET channels that switch the solenoids. The ESP32 initializes and zeroes the enabled PWM boards before enabling actuator power when those boards report connected.
+3. The PCA9635 drives the MOSFET channels that switch the solenoids. The firmware requires PCA9635 library 0.6.2 or a compatible newer version and sets all channels to PWM mode. The ESP32 initializes and zeroes the enabled PWM boards before enabling actuator power when those boards report connected.
 
 ## Firmware modules
 
