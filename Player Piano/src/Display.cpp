@@ -13,15 +13,6 @@ void Display::flashCursor() {
     FLASH_TIMER = millis();
   }
 }
-boolean Display::debounce(uint8_t pin) {
-  boolean firstReading = digitalRead(pin);
-  if (digitalRead(pin) != firstReading) {
-    debounceTimer = millis();
-  }
-  if (millis() - debounceTimer > 100) {
-    return !firstReading;
-  }
-}
 void Display::LCDBegin() {
   pinMode(ROTARY_ENC_A, INPUT_PULLUP);
   pinMode(ROTARY_ENC_B, INPUT_PULLUP);

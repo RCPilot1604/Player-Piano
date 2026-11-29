@@ -47,10 +47,6 @@ private:
   boolean flashing = false; //this is the flag for flashing the "<" sign
   boolean flash = false;
   
-  //debounce
-  int DEBOUNCE_DELAY = 500;
-  unsigned long debounceTimer = 0;
-  
   //declaring the variables for SETTINGS page
   uint8_t currentState = 0; 
   uint8_t currentSubstate = 0; //either 0 - not in sublevel, 1 - top row, 2 - bottom row
@@ -67,7 +63,6 @@ public:
   void LCDBegin();
   void flashCursor();
   void runProcesses();
-  boolean debounce(uint8_t pin);
   void checkDisplayStates();
   void handleEncoder(boolean dir); //function that is called when the encoder is moved
   void handleDirBtnClick(boolean dir); //function that is called when LEFT/RIGHT button is clicked
