@@ -52,6 +52,9 @@ struct Notice {
   int64_t positionUs;
   int64_t throughUs;
   uint32_t nextSequence;
+#ifdef PIANO_PLAYBACK_TRACE
+  int64_t queuedAtUs;
+#endif
   const char *reason;
 };
 
@@ -90,7 +93,11 @@ int64_t lastReport = 0;
 
 void report(NoticeType type, int64_t now, const char *reason = nullptr) {
   const Notice notice{buffer.sessionId, type, buffer.position(now), buffer.bufferedThrough(),
-                      buffer.nextBatchSequence(), reason};
+                      buffer.nextBatchSequence(),
+#ifdef PIANO_PLAYBACK_TRACE
+                      now,
+#endif
+                      reason};
   // Periodic progress may be dropped when the network task is busy.
   if (xQueueSend(notices, &notice, 0) != pdTRUE && type != NoticeType::Playing) {
     Notice discarded;
@@ -213,7 +220,15 @@ void networkTask(void *) {
         Serial.println(WiFi.localIP());
         wifiWasConnected = true;
       }
+#ifdef PIANO_PLAYBACK_TRACE
+      const int64_t loopStarted = esp_timer_get_time();
+#endif
       socket.loop();
+#ifdef PIANO_PLAYBACK_TRACE
+      if (esp_timer_get_time() - loopStarted > 15000) {
+        trace("socketLoop", 0, 0, 0, -1, loopStarted);
+      }
+#endif
       Notice notice;
       while (welcomed && xQueueReceive(notices, &notice, 0) == pdTRUE) {
         StaticJsonDocument<384> json;
@@ -236,7 +251,16 @@ void networkTask(void *) {
         }
         String encoded;
         serializeJson(json, encoded);
+#ifdef PIANO_PLAYBACK_TRACE
+        trace("statusReady", notice.id, static_cast<uint32_t>(notice.type), 0,
+              notice.positionUs, notice.queuedAtUs);
+        const int64_t sendStarted = esp_timer_get_time();
+        const bool sent = socket.sendEVENT(encoded);
+        trace("statusSend", notice.id, static_cast<uint32_t>(notice.type), sent ? 1 : 0,
+              notice.positionUs, sendStarted);
+#else
         socket.sendEVENT(encoded);
+#endif
       }
     } else {
       wifiWasConnected = false;
