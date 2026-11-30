@@ -58,7 +58,18 @@ struct Notice {
   const char *reason;
 };
 
-SocketIOclient socket;
+class PianoSocket : public SocketIOclient {
+public:
+  bool sendEvent(const char *payload, size_t length) {
+    // WebSocketsClient can write the complete small frame in one TCP write.
+    uint8_t packet[386] = {eIOtype_MESSAGE, sIOtype_EVENT};
+    if (length > sizeof(packet) - 2) return false;
+    std::memcpy(packet + 2, payload, length);
+    return sendTXT(packet, length + 2);
+  }
+};
+
+PianoSocket socket;
 QueueHandle_t commands;
 QueueHandle_t notices;
 std::atomic<bool> disconnected{false};
@@ -136,7 +147,8 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   if (data["v"] != protocolVersion) return;
   // Wait for the server's invitation after joining the Socket.IO namespace.
   if (strcmp(name, "pianoIdentify") == 0) {
-    socket.sendEVENT("[\"deviceHello\",{\"v\":1}]");
+    constexpr char hello[] = "[\"deviceHello\",{\"v\":1}]";
+    socket.sendEvent(hello, sizeof(hello) - 1);
     return;
   }
   if (strcmp(name, "deviceWelcome") == 0) {
@@ -150,7 +162,7 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     char reply[128];
     snprintf(reply, sizeof(reply), "[\"deviceClock\",{\"v\":1,\"serverUs\":%lld,\"deviceUs\":%lld}]",
              static_cast<long long>(data["serverUs"].as<int64_t>()), static_cast<long long>(deviceUs));
-    socket.sendEVENT(reply);
+    socket.sendEvent(reply, std::strlen(reply));
     return;
   }
 #endif
@@ -255,11 +267,11 @@ void networkTask(void *) {
         trace("statusReady", notice.id, static_cast<uint32_t>(notice.type), 0,
               notice.positionUs, notice.queuedAtUs);
         const int64_t sendStarted = esp_timer_get_time();
-        const bool sent = socket.sendEVENT(encoded);
+        const bool sent = socket.sendEvent(encoded.c_str(), encoded.length());
         trace("statusSend", notice.id, static_cast<uint32_t>(notice.type), sent ? 1 : 0,
               notice.positionUs, sendStarted);
 #else
-        socket.sendEVENT(encoded);
+        socket.sendEvent(encoded.c_str(), encoded.length());
 #endif
       }
     } else {
