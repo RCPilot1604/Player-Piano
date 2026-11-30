@@ -18,7 +18,7 @@ struct Event {
 };
 
 enum class State { Idle, Buffering, Armed, Playing };
-enum class Result { Accepted, Ignored, Fault };
+enum class Result { Accepted, Ignored, Fault, BufferExhausted, MissedDeadline };
 
 class PlaybackBuffer {
 public:
@@ -66,6 +66,9 @@ public:
     return true;
   }
 
+  uint32_t nextBatchSequence() const { return nextSequence; }
+  int64_t bufferedThrough() const { return throughUs; }
+
   int64_t position(int64_t now) const {
     if (state != State::Playing || now < startClock) return startPosition;
     const int64_t time = startPosition + now - startClock;
@@ -76,12 +79,12 @@ public:
   Result dispatch(int64_t now, Schedule schedule) {
     if (state != State::Armed && state != State::Playing) return Result::Ignored;
     if (now >= startClock) state = State::Playing;
-    if (throughUs < durationUs && startPosition + now - startClock >= throughUs) return Result::Fault;
+    if (throughUs < durationUs && startPosition + now - startClock >= throughUs) return Result::BufferExhausted;
     while (length && queue[head].atUs <= throughUs) {
       const Event &event = queue[head];
       const int64_t deadline = startClock + event.atUs - startPosition;
       if (deadline > now + lookaheadUs) break;
-      if (deadline < now) return Result::Fault;
+      if (deadline < now) return Result::MissedDeadline;
       schedule(event, deadline);
       head = (head + 1) % queue.size();
       --length;

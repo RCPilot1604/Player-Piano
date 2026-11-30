@@ -50,6 +50,8 @@ struct Notice {
   uint32_t id;
   NoticeType type;
   int64_t positionUs;
+  int64_t throughUs;
+  uint32_t nextSequence;
   const char *reason;
 };
 
@@ -87,7 +89,8 @@ int64_t lastHeartbeat = 0;
 int64_t lastReport = 0;
 
 void report(NoticeType type, int64_t now, const char *reason = nullptr) {
-  const Notice notice{buffer.sessionId, type, buffer.position(now), reason};
+  const Notice notice{buffer.sessionId, type, buffer.position(now), buffer.bufferedThrough(),
+                      buffer.nextBatchSequence(), reason};
   // Periodic progress may be dropped when the network task is busy.
   if (xQueueSend(notices, &notice, 0) != pdTRUE && type != NoticeType::Playing) {
     Notice discarded;
@@ -220,6 +223,8 @@ void networkTask(void *) {
         data["v"] = protocolVersion;
         data["id"] = notice.id;
         data["positionUs"] = notice.positionUs;
+        data["receivedThroughUs"] = notice.throughUs;
+        data["nextSequence"] = notice.nextSequence;
         switch (notice.type) {
           case NoticeType::Armed: data["state"] = "armed"; break;
           case NoticeType::Playing: data["state"] = "playing"; break;
@@ -315,11 +320,18 @@ void poll(Settings &settings, bool canPlay) {
     } else if (command.id == buffer.sessionId && buffer.state != State::Idle) {
       lastHeartbeat = now;
       switch (command.type) {
-        case CommandType::Batch:
-          if (buffer.append(command.id, command.sequence, command.a, command.events, command.count) == Result::Fault) {
+        case CommandType::Batch: {
+          const Result accepted = buffer.append(command.id, command.sequence, command.a, command.events, command.count);
+          if (accepted == Result::Fault) {
             stop(now, "Piano rejected a note batch");
           }
+#ifdef PIANO_PLAYBACK_TRACE
+          if (accepted == Result::Accepted) {
+            trace("batchAccepted", command.id, command.sequence, 0, buffer.position(now), command.a);
+          }
+#endif
           break;
+        }
         case CommandType::Arm:
           if (buffer.arm(now)) {
             report(NoticeType::Armed, now);
@@ -349,15 +361,20 @@ void poll(Settings &settings, bool canPlay) {
     return;
   }
   const State previousState = buffer.state;
-  if (buffer.dispatch(now, [](const Event &event, int64_t deadline) {
+  const Result dispatched = buffer.dispatch(now, [](const Event &event, int64_t deadline) {
 #ifdef PIANO_PLAYBACK_TRACE
     trace("schedule", buffer.sessionId, event.velocity, event.note, event.atUs, deadline);
 #endif
     const uint64_t deadlineMs = (deadline + 999) / 1000;
     if (!event.velocity) ScheduleOff(event.note, deadlineMs);
     else if (!muted) ScheduleOn(event.note, event.velocity, deadlineMs);
-  }) == Result::Fault) {
-    stop(now, "Piano playback underrun");
+  });
+  if (dispatched == Result::BufferExhausted) {
+    stop(now, "Piano playback buffer exhausted");
+    return;
+  }
+  if (dispatched == Result::MissedDeadline) {
+    stop(now, "Piano missed a note deadline");
     return;
   }
 

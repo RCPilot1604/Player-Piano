@@ -15,6 +15,7 @@ void chordAndFinalTick() {
   assert(buffer.prepare(1, 0, 600000));
   const Event chord[] = {{0, 60, 80}, {0, 64, 80}, {0, 67, 80}};
   assert(buffer.append(1, 0, -1, chord, 3) == Result::Accepted);
+  assert(buffer.nextBatchSequence() == 1 && buffer.bufferedThrough() == -1);
   assert(!buffer.arm(9000));
   const Event repeat[] = {{40000, 60, 0}, {80000, 60, 90}};
   assert(buffer.append(1, 1, 500000, repeat, 2) == Result::Accepted);
@@ -46,7 +47,7 @@ void staleSequenceAndInterruption() {
   assert(buffer.append(1, 2, 850000, nullptr, 0) == Result::Fault);
   assert(buffer.arm(10000));
   assert(buffer.dispatch(10000, ignore) == Result::Accepted);
-  assert(buffer.dispatch(710000, ignore) == Result::Fault);
+  assert(buffer.dispatch(710000, ignore) == Result::BufferExhausted);
   buffer.clear();
   assert(!buffer.prepare(1, 0, 1000000));
   assert(buffer.prepare(2, 750000, 1000000));
@@ -66,7 +67,7 @@ void lateEventIsNeverDispatched() {
   const Event strike[] = {{0, 60, 80}};
   assert(buffer.append(1, 0, 500000, strike, 1) == Result::Accepted);
   assert(buffer.arm(0));
-  assert(buffer.dispatch(200001, [](const Event &, int64_t) { assert(false); }) == Result::Fault);
+  assert(buffer.dispatch(200001, [](const Event &, int64_t) { assert(false); }) == Result::MissedDeadline);
 }
 
 int main() {
