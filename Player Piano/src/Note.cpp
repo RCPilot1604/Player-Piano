@@ -45,11 +45,11 @@ bool Note::getPendingActivationHoldAt(uint64_t now, uint64_t &holdAt) {
 void Note::scheduleOn(uint8_t vel, uint64_t TD){
   if(vel > mySettings.MIDI_MIN_VELOCITY){ //velocity has to be larger than the MIN_VELOCITY
     uint8_t scaledVel = calculateVelocity(vel);
-    int velocityDuration = round(((-25 * scaledVel) / (double)127) + mySettings.VELOCITY_DURATION); //the minimum delay is VELOCITY_DURATION - 25 
+    int duration = velocityDuration(scaledVel);
     int mappedPwm = calculatePWM(scaledVel);
     commandList.push_back(Commands(mySettings.ON_PWM, TD));
     commandList.push_back(Commands(mappedPwm,TD+mySettings.STARTUP_DURATION));
-    commandList.push_back(Commands(mySettings.HOLD_PWM, TD+mySettings.STARTUP_DURATION+velocityDuration));
+    commandList.push_back(Commands(mySettings.HOLD_PWM, TD+mySettings.STARTUP_DURATION+duration));
     setLastScheduledState(true, TD);
     setLastBounceBackState(false);
   }
@@ -83,13 +83,43 @@ byte Note::getMidiId(){
   return this->midiId;
 }
 // Applies per-key velocity bounds and shared volume to the incoming velocity.
+// WebSocket song playback can also use a matching acoustic profile.
 uint8_t Note::calculateVelocity(byte midiVelocity){
-  uint8_t mappedVel = this->minVelocity + midiVelocity * (this->maxVelocity - this->minVelocity) / 127; //returns the mapped velocity according to the min and max velocity of each note object
+  uint8_t low = minVelocity;
+  uint8_t high = maxVelocity;
+#ifdef PIANO_WEBSOCKET
+  if (const auto *profile = mySettings.acousticProfile) {
+    const auto &key = profile->keys[midiId - mySettings.MIN_NOTE_ID];
+    const bool manual = key.min <= key.max && key.max <= 127;
+    if (manual) {
+      low = key.min;
+      high = key.max;
+    }
+    constexpr int last = Settings::acousticKnots - 1;
+    constexpr int denominator = 127 * 100;
+    if (key.curve[0] <= 127 && key.curve[0] >= low && key.curve[last] <= high &&
+        profile->minPwm == mySettings.getMinDPWM() &&
+        profile->maxPwm == mySettings.getMaxDPWM()) {
+      const int target = midiVelocity * mySettings.getVolumeScaler() * last;
+      const int index = target / denominator;
+      if (index >= last) return key.curve[last];
+      const int fraction = target % denominator;
+      return (key.curve[index] * (denominator - fraction) +
+              key.curve[index + 1] * fraction + denominator / 2) / denominator;
+    }
+    if (manual) return low + midiVelocity * mySettings.getVolumeScaler() * (high - low) / denominator;
+  }
+#endif
+  uint8_t mappedVel = low + midiVelocity * (high - low) / 127;
   //Serial.print("mapped vel = "); Serial.println(mappedVel);
   //Serial.print("vol scaler = "); Serial.println(mySettings.getVolumeScaler());
   uint8_t scaledVel = round(((double)mappedVel / 100.0) * (double)mySettings.getVolumeScaler());
   //Serial.print("scaled vel = "); Serial.println(scaledVel);
   return scaledVel;
+}
+// Returns the velocity phase length in milliseconds for a scaled MIDI velocity.
+int Note::velocityDuration(uint8_t scaledVelocity) const {
+  return round(mySettings.VELOCITY_DURATION - 25 * scaledVelocity / 127.0);
 }
 // Maps the scaled MIDI velocity linearly into the calibrated duty-cycle range.
 uint8_t Note::calculatePWM(uint8_t scaledVelocity){

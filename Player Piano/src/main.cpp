@@ -551,6 +551,41 @@ void writeNotePwm(uint8_t midiId, uint8_t pwm) {
 }
 
 #ifdef PIANO_WEBSOCKET
+bool calibrationKeyEnabled(uint8_t id) {
+#ifdef PCA_CONNECTED
+#ifdef BOARD_ONE
+  if (id >= mySettings.BOARD_1_MIN_ID && id <= mySettings.BOARD_1_MAX_ID) return true;
+#endif
+#ifdef BOARD_TWO
+  if (id >= mySettings.BOARD_2_MIN_ID && id <= mySettings.BOARD_2_MAX_ID) return true;
+#endif
+#ifdef BOARD_THREE
+  if (id >= mySettings.BOARD_3_MIN_ID && id <= mySettings.BOARD_3_MAX_ID) return true;
+#endif
+#ifdef BOARD_FOUR
+  if (id >= mySettings.BOARD_4_MIN_ID && id <= mySettings.BOARD_4_MAX_ID) return true;
+#endif
+#ifdef BOARD_FIVE
+  if (id >= mySettings.BOARD_5_MIN_ID && id <= mySettings.BOARD_5_MAX_ID) return true;
+#endif
+#ifdef BOARD_SIX
+  if (id >= mySettings.BOARD_6_MIN_ID && id <= mySettings.BOARD_6_MAX_ID) return true;
+#endif
+#endif
+  return false;
+}
+
+bool calibrationKeysIdle() {
+  for (Note &note : notes) {
+    if (note.getNoteState() || !note.returnCommands().empty()) return false;
+  }
+  return true;
+}
+
+Note &calibrationKey(uint8_t id) {
+  return notes[id - mySettings.MIN_NOTE_ID];
+}
+
 static void releaseNote(Note &note, uint64_t now) {
   if (note.getNoteState()) {
     webPlayback::recordOutput(note.getMidiId(), 0, now);

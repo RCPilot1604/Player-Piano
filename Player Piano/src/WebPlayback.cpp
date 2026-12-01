@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "PlaybackBuffer.h"
+#include "Note.h"
 #include "Settings.h"
 #include "WebPlayback.h"
 
@@ -31,11 +32,15 @@ void ScheduleOn(uint8_t note, uint8_t velocity, uint64_t deadlineMs);
 void ScheduleOff(uint8_t note, uint64_t deadlineMs);
 void ReleasePlayback();
 void PlayFreePlayKey(uint8_t id, bool pressed);
+void writeNotePwm(uint8_t note, uint8_t pwm);
+bool calibrationKeyEnabled(uint8_t note);
+bool calibrationKeysIdle();
+Note &calibrationKey(uint8_t note);
 
 namespace webPlayback {
 namespace {
 // Identifies work the network task hands to the playback loop.
-enum class CommandType { Prepare, Batch, Arm, Stop, Volume, Heartbeat };
+enum class CommandType { Prepare, Batch, Arm, Stop, Volume, Heartbeat, CalibrationInfo, Probe, BounceProbe, CancelProbe };
 enum class FreePlayCommand : uint8_t { None, Key, Stop, Heartbeat };
 // Identifies playback status updates sent from the loop to the network task.
 enum class NoticeType { Armed, Playing, Ended, Fault };
@@ -86,6 +91,36 @@ public:
 PianoSocket socket;
 QueueHandle_t commands;
 QueueHandle_t notices;
+struct PendingProfile {
+  uint32_t id;
+  Settings::AcousticProfile profile;
+};
+
+struct CalibrationNotice {
+  uint32_t id;
+  uint8_t note;
+  const char *error;
+  bool info;
+  bool powered;
+  uint8_t minPwm, maxPwm, minVelocity, maxVelocity;
+  uint8_t count;
+  uint8_t pwm[7];
+  uint16_t duration[7];
+  uint16_t elapsed[7];
+  bool bounce;
+  uint8_t secondPhase;
+  uint16_t intervalMs;
+  uint16_t minimumBounceMs;
+};
+
+QueueHandle_t profiles;
+QueueHandle_t calibrationNotices;
+PendingProfile activeProfile;
+CalibrationNotice probe;
+int probePhase = -1;
+int64_t probeAt = 0;
+int64_t probeStartedAt = 0;
+int64_t nextProbeAt = 0;
 std::atomic<bool> disconnected{false};
 std::atomic<bool> overflowed{false};
 bool transportConnected = false;  // Used by the network task only.
@@ -146,7 +181,39 @@ void resetTransport() {
   welcomed = false;
   xQueueReset(commands);
   xQueueReset(notices);
+  xQueueReset(profiles);
+  xQueueReset(calibrationNotices);
   disconnected.store(true);
+}
+
+int hexDigit(char digit) {
+  if (digit >= '0' && digit <= '9') return digit - '0';
+  if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
+  return -1;
+}
+
+bool decodeProfile(const char *encoded, PendingProfile &pending) {
+  auto &profile = pending.profile;
+  static_assert(sizeof(profile) == 2 + 88 * (2 + Settings::acousticKnots), "Unexpected profile layout");
+  if (!encoded || strlen(encoded) != 2 * sizeof(profile)) return false;
+  auto *bytes = reinterpret_cast<unsigned char *>(&profile);
+  for (size_t i = 0; i < sizeof(profile); ++i) {
+    const int high = hexDigit(encoded[i * 2]);
+    const int low = hexDigit(encoded[i * 2 + 1]);
+    if (high < 0 || low < 0) return false;
+    bytes[i] = high * 16 + low;
+  }
+  for (const auto &key : profile.keys) {
+    if (key.curve[0] == 255) continue;
+    const bool manual = key.min <= key.max && key.max <= 127;
+    uint8_t previous = manual ? key.min : 0;
+    const uint8_t maximum = manual ? key.max : 127;
+    for (uint8_t velocity : key.curve) {
+      if (velocity < previous || velocity > maximum) return false;
+      previous = velocity;
+    }
+  }
+  return true;
 }
 
 // Handles connection events and validates incoming Socket.IO payloads on the
@@ -173,7 +240,7 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   if (data["v"] != protocolVersion) return;
   // Wait for the server's invitation after joining the Socket.IO namespace.
   if (strcmp(name, "pianoIdentify") == 0) {
-    constexpr char hello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true}]";
+    constexpr char hello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true,\"acousticCalibration\":1}]";
     socket.sendEvent(hello, sizeof(hello) - 1);
     return;
   }
@@ -221,6 +288,16 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     command.a = data["positionUs"];
     command.b = data["durationUs"];
     command.volume = data["volume"];
+    if (data.containsKey("acousticProfile")) {
+      PendingProfile pending{};
+      pending.id = command.id;
+      if (!decodeProfile(data["acousticProfile"].as<const char *>(), pending)) {
+        overflowed.store(true);
+        return;
+      }
+      xQueueOverwrite(profiles, &pending);
+      command.count = 1;
+    }
   } else if (strcmp(name, "pianoBatch") == 0) {
     command.type = CommandType::Batch;
     JsonArrayConst events = data["events"].as<JsonArrayConst>();
@@ -252,10 +329,72 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     command.volume = data["volume"];
   } else if (strcmp(name, "pianoHeartbeat") == 0) {
     command.type = CommandType::Heartbeat;
+  } else if (strcmp(name, "pianoCalibrationInfo") == 0) {
+    command.type = CommandType::CalibrationInfo;
+    command.a = data["note"] | 0;
+  } else if (strcmp(name, "pianoCalibrationProbe") == 0) {
+    if (!data["note"].is<uint8_t>() || !data["velocity"].is<uint8_t>() ||
+        !data["variant"].is<uint8_t>()) return;
+    command.type = CommandType::Probe;
+    command.a = data["note"].as<uint8_t>();
+    command.volume = data["velocity"];
+    command.b = data["variant"].as<uint8_t>();
+  } else if (strcmp(name, "pianoCalibrationBounce") == 0) {
+    if (!data["note"].is<uint8_t>() || !data["velocity"].is<uint8_t>() ||
+        !data["intervalMs"].is<uint16_t>()) return;
+    command.type = CommandType::BounceProbe;
+    command.a = data["note"].as<uint8_t>();
+    command.volume = data["velocity"];
+    command.b = data["intervalMs"].as<uint16_t>();
+  } else if (strcmp(name, "pianoCalibrationCancel") == 0) {
+    command.type = CommandType::CancelProbe;
   } else {
     return;
   }
   if (xQueueSend(commands, &command, 0) != pdTRUE) overflowed.store(true);
+}
+
+void sendCalibrationNotice(const CalibrationNotice &notice) {
+  StaticJsonDocument<768> json;
+  JsonArray event = json.to<JsonArray>();
+  event.add("deviceCalibration");
+  JsonObject data = event.createNestedObject();
+  data["v"] = protocolVersion;
+  data["id"] = notice.id;
+  if (notice.error) {
+    data["error"] = notice.error;
+  } else if (notice.info) {
+    char enabled[89];
+    for (uint8_t note = 21; note <= 108; ++note)
+      enabled[note - 21] = calibrationKeyEnabled(note) ? '1' : '0';
+    enabled[88] = '\0';
+    data["enabled"] = static_cast<const char *>(enabled);
+    data["powered"] = notice.powered;
+    data["minPwm"] = notice.minPwm;
+    data["maxPwm"] = notice.maxPwm;
+    data["note"] = notice.note;
+    data["minVelocity"] = notice.minVelocity;
+    data["maxVelocity"] = notice.maxVelocity;
+    data["minimumBounceMs"] = notice.minimumBounceMs;
+    String encoded;
+    serializeJson(json, encoded);
+    socket.sendEvent(encoded.c_str(), encoded.length());
+    return;
+  } else {
+    data["minPwm"] = notice.minPwm;
+    data["maxPwm"] = notice.maxPwm;
+    if (notice.bounce) data["intervalMs"] = notice.intervalMs;
+    JsonArray phases = data.createNestedArray("phases");
+    for (int i = 0; i < notice.count; ++i) {
+      JsonArray phase = phases.createNestedArray();
+      phase.add(notice.pwm[i]);
+      phase.add(notice.duration[i]);
+      phase.add(notice.elapsed[i]);
+    }
+  }
+  String encoded;
+  serializeJson(json, encoded);
+  socket.sendEvent(encoded.c_str(), encoded.length());
 }
 
 // Owns Wi-Fi, Socket.IO, and outgoing notices so network writes and trace
@@ -317,6 +456,9 @@ void networkTask(void *) {
         socket.sendEvent(encoded.c_str(), encoded.length());
 #endif
       }
+      CalibrationNotice calibration;
+      while (welcomed && xQueueReceive(calibrationNotices, &calibration, 0) == pdTRUE)
+        sendCalibrationNotice(calibration);
     } else {
       wifiWasConnected = false;
       if (transportConnected) {
@@ -348,6 +490,100 @@ void releaseFreePlay() {
   freePlayKeys.reset();
 }
 
+void finishProbe(const char *error = nullptr) {
+  if (probePhase < 0) return;
+  writeNotePwm(probe.note, 0);
+  probePhase = -1;
+  probe.error = error;
+  xQueueSend(calibrationNotices, &probe, 0);
+}
+
+void pollProbe(int64_t now, bool ready) {
+  if (probePhase < 0) return;
+  const int64_t elapsedUs = now - probeAt;
+  const int64_t expectedUs = probe.duration[probePhase] * 1000;
+  if (!ready || elapsedUs > expectedUs + (probe.bounce ? 2000 : 10000)) {
+    finishProbe("Calibration interrupted or missed a phase deadline");
+  } else if (elapsedUs >= expectedUs) {
+    probe.elapsed[probePhase++] = (elapsedUs + 500) / 1000;
+    if (probePhase == probe.count) {
+      finishProbe();
+    } else {
+      writeNotePwm(probe.note, probe.pwm[probePhase]);
+      probeAt = esp_timer_get_time();
+      if (probe.bounce && probePhase == probe.secondPhase)
+        probe.intervalMs = (probeAt - probeStartedAt + 500) / 1000;
+    }
+  }
+}
+
+void appendPhase(CalibrationNotice &reply, uint8_t pwm, uint16_t duration) {
+  reply.pwm[reply.count] = pwm;
+  reply.duration[reply.count++] = duration;
+}
+
+void appendBounce(CalibrationNotice &reply, const Settings &settings, uint8_t pwm) {
+  appendPhase(reply, settings.BB_ON_PWM, settings.BB_STARTUP_DURATION);
+  appendPhase(reply, pwm, settings.BB_VELOCITY_DURATION);
+  if (settings.BB_HOLD_DURATION) appendPhase(reply, settings.HOLD_PWM, settings.BB_HOLD_DURATION);
+}
+
+void calibrationCommand(const Command &command, Settings &settings, bool ready, int64_t now) {
+  CalibrationNotice reply{};
+  reply.id = command.id;
+  reply.minPwm = settings.getMinDPWM();
+  reply.maxPwm = settings.getMaxDPWM();
+  if (command.type == CommandType::CalibrationInfo) {
+    reply.info = true;
+    reply.powered = ready;
+    reply.minimumBounceMs = settings.BOUNCEBACK_DURATION + 3;
+    if (command.a >= settings.MIN_NOTE_ID && command.a <= settings.MAX_NOTE_ID) {
+      reply.note = command.a;
+      auto &note = calibrationKey(reply.note);
+      reply.minVelocity = note.getMinVel();
+      reply.maxVelocity = note.getMaxVel();
+    }
+  } else if (!ready || probePhase >= 0 || now < nextProbeAt || !calibrationKeysIdle()) {
+    reply.error = "Piano must be powered, idle, and out of local calibration mode";
+  } else if (!calibrationKeyEnabled(command.a) || command.volume > 127 ||
+             (command.type == CommandType::Probe && command.b > 6) ||
+             (command.type == CommandType::BounceProbe && command.b != 0 &&
+              (command.b < settings.BOUNCEBACK_DURATION + 3 || command.b > 250)) ||
+             reply.minPwm > reply.maxPwm || reply.maxPwm > settings.MAX_PWM) {
+    reply.error = "Unsupported key, velocity, variant, or PWM settings";
+  } else {
+    reply.note = command.a;
+    auto &note = calibrationKey(reply.note);
+    const uint8_t pwm = note.calculatePWM(command.volume);
+    if (command.type == CommandType::BounceProbe) {
+      reply.bounce = true;
+      appendBounce(reply, settings, pwm);
+      if (command.b) {
+        appendPhase(reply, 0, command.b - settings.BOUNCEBACK_DURATION);
+        reply.secondPhase = reply.count;
+        appendBounce(reply, settings, pwm);
+      }
+    } else {
+      appendPhase(reply, settings.ON_PWM, settings.STARTUP_DURATION);
+      appendPhase(reply, pwm, note.velocityDuration(command.volume));
+      appendPhase(reply, settings.HOLD_PWM, 350 - reply.duration[0] - reply.duration[1]);
+      // Optional characterization perturbations only decrease one phase's energy.
+      if (command.b) {
+        const int phase = (command.b - 1) / 2;
+        if (command.b % 2) reply.pwm[phase] = reply.pwm[phase] * 9 / 10;
+        else reply.duration[phase] = reply.duration[phase] * 9 / 10;
+      }
+    }
+    probe = reply;
+    probePhase = 0;
+    nextProbeAt = now + 750000;
+    writeNotePwm(probe.note, probe.pwm[0]);
+    probeStartedAt = probeAt = esp_timer_get_time();
+    return;
+  }
+  xQueueSend(calibrationNotices, &reply, 0);
+}
+
 // Ends the current playback session, reports a fault when supplied, and
 // releases scheduled output. Transport loss also resets the session ID
 // watermark.
@@ -370,14 +606,19 @@ bool begin() {
   }
   commands = xQueueCreate(40, sizeof(Command));
   notices = xQueueCreate(12, sizeof(Notice));
+  profiles = xQueueCreate(1, sizeof(PendingProfile));
+  calibrationNotices = xQueueCreate(4, sizeof(CalibrationNotice));
 #ifdef PIANO_PLAYBACK_TRACE
   traces = xQueueCreate(256, sizeof(Trace));
 #endif
-  if (commands && notices && xTaskCreatePinnedToCore(networkTask, "piano-socket", 8192, nullptr, 1, nullptr, 0) == pdPASS) {
+  if (commands && notices && profiles && calibrationNotices &&
+      xTaskCreatePinnedToCore(networkTask, "piano-socket", 8192, nullptr, 1, nullptr, 0) == pdPASS) {
     return true;
   }
   if (commands) vQueueDelete(commands);
   if (notices) vQueueDelete(notices);
+  if (profiles) vQueueDelete(profiles);
+  if (calibrationNotices) vQueueDelete(calibrationNotices);
 #ifdef PIANO_PLAYBACK_TRACE
   if (traces) vQueueDelete(traces);
   traces = nullptr;
@@ -388,25 +629,32 @@ bool begin() {
   return false;
 }
 
-// Drains queued song and free-play commands on the actuator loop and
-// translates upcoming score events into local scheduler deadlines.
+// Drains queued song, free-play, and calibration commands on the actuator
+// loop and translates upcoming score events into local scheduler deadlines.
 void poll(Settings &settings, bool canPlay) {
   if (!commands) return;
   int64_t now = esp_timer_get_time();
-  if (disconnected.exchange(false)) stop(now, nullptr, true);
+  if (disconnected.exchange(false)) {
+    finishProbe("Piano disconnected");
+    stop(now, nullptr, true);
+  }
   if (overflowed.exchange(false)) {
     xQueueReset(commands);
+    finishProbe("Calibration queue overflow");
     stop(now, "Piano inbound queue overflow or invalid packet");
   }
   if (!canPlay) stop(now, "Piano is in local calibration mode");
   const bool canFreePlay = canPlay && settings.getSolenoidState();
   if (!canFreePlay || now - lastFreePlayHeartbeat >= heartbeatTimeoutUs) releaseFreePlay();
+  if (buffer.state == State::Idle) settings.acousticProfile = nullptr;
+  const bool ready = canPlay && settings.getSolenoidState() && settings.getSolenoidLastState();
+  pollProbe(now, ready);
 
   Command command;
   for (size_t i = 0; i < 8 && xQueueReceive(commands, &command, 0) == pdTRUE; ++i) {
     now = esp_timer_get_time();
     if (command.freePlay != FreePlayCommand::None) {
-      if (!canFreePlay || buffer.state != State::Idle || command.id != 0) continue;
+      if (!canFreePlay || buffer.state != State::Idle || probePhase >= 0 || command.id != 0) continue;
       lastFreePlayHeartbeat = now;
       if (command.freePlay == FreePlayCommand::Stop) {
         releaseFreePlay();
@@ -414,15 +662,27 @@ void poll(Settings &settings, bool canPlay) {
         const auto note = static_cast<uint8_t>(command.a);
         const bool pressed = command.b;
         if (freePlayKeys.test(note) == pressed) continue;
-        if (pressed) settings.setVolumeScaler(command.volume);
+        if (pressed) {
+          settings.acousticProfile = nullptr;
+          settings.setVolumeScaler(command.volume);
+        }
         PlayFreePlayKey(note, pressed);
         freePlayKeys.set(note, pressed);
       }
+    } else if (command.type == CommandType::CalibrationInfo || command.type == CommandType::Probe ||
+        command.type == CommandType::BounceProbe) {
+      calibrationCommand(command, settings, ready && buffer.state == State::Idle && freePlayKeys.none(), now);
+    } else if (command.type == CommandType::CancelProbe) {
+      if (probe.id == command.id) finishProbe("Calibration cancelled");
     } else if (command.type == CommandType::Prepare) {
       const bool replacing = buffer.state != State::Idle;
       if (buffer.prepare(command.id, command.a, command.b)) {
+        finishProbe("Playback started");
         releaseFreePlay();
         if (replacing) ReleasePlayback();
+        settings.acousticProfile = nullptr;
+        if (command.count && xQueuePeek(profiles, &activeProfile, 0) == pdTRUE &&
+            activeProfile.id == command.id) settings.acousticProfile = &activeProfile.profile;
         settings.setVolumeScaler(command.volume);
         muted = command.volume == 0;
         lastHeartbeat = now;
@@ -461,11 +721,16 @@ void poll(Settings &settings, bool canPlay) {
           break;
         case CommandType::Heartbeat:
         case CommandType::Prepare:
+        case CommandType::CalibrationInfo:
+        case CommandType::Probe:
+        case CommandType::BounceProbe:
+        case CommandType::CancelProbe:
           break;
       }
     }
   }
 
+  if (buffer.state == State::Idle) settings.acousticProfile = nullptr;
   now = esp_timer_get_time();
   if (buffer.state != State::Idle && now - lastHeartbeat >= heartbeatTimeoutUs) {
     stop(now, "Piano heartbeat timed out");

@@ -1,6 +1,6 @@
 # Player Piano system architecture
 
-Branch `codex/websocket-playback`
+Branch `branch-auto-calibration-fixed`
 
 The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE backend. The 16×2 LCD and rotary encoder provide local tuning and test controls.
 
@@ -27,6 +27,12 @@ The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE back
 Free play is available on the WebSocket build and uses the same calibrated strike waveform as song playback. The server sends the global volume with each press. The firmware accepts free-play commands only while its song buffer is idle, actuator power is enabled, and the LCD permits remote playing. Release clears that key's pending waveform and turns its output off. Song preparation, local calibration, transport loss, queue overflow and a 1.5 s heartbeat timeout clear held free-play keys. The existing per-note timeout also limits sustained output.
 
 On `branch-free-play`, `pio run -e esp32doit-devkit-v1 -e esp32doit-devkit-v1-websocket -e esp32doit-devkit-v1-websocket-trace` and the native `test/web_playback_buffer.cpp` test passed. Physical key movement and loudness still require a bench check.
+
+## Browser acoustic calibration
+
+The WebSocket firmware advertises acoustic calibration capability during registration. The server may include a per-key acoustic profile in playback preparation. Manual bounds and a nine-point inverse loudness curve affect velocity mapping only during that WebSocket playback session. A mismatched PWM range bypasses the curve. The timing buffer and note scheduler retain their original responsibilities.
+
+Calibration probes run only while song playback and free play are idle, actuator power is enabled, and the LCD permits remote playback. Free-play commands are ignored during a probe. Preparing a song ends any active probe and releases held free-play keys. Probes address only enabled board channels, use existing waveform limits, force release on completion, cancellation or transport loss, and enforce a cooldown between strikes. Normal probes exercise the STARTUP, VELOCITY and HOLD phases. Optional perturbations reduce one phase input at a time. Bounceback probes issue individual strikes or short pairs using the existing bounceback phase settings, and report the actual interval so the microphone can assess retriggering. The bench must confirm the relation between these observations and physical movement before changing scheduler timings.
 
 ## Hardware and test assets
 
