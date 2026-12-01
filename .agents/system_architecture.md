@@ -1,6 +1,6 @@
 # Player Piano system architecture
 
-Branch `codex/websocket-playback`
+Branch `branch-auto-calibration`
 
 The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE backend. The 16×2 LCD and rotary encoder provide local tuning and test controls.
 
@@ -21,6 +21,12 @@ The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE back
 | [`Settings`](../Player%20Piano/include/Settings.h) | Holds the MIDI range, board address ranges, timing, PWM limits, runtime volume and PWM calibration, and solenoid enable state. The scheduling lookahead is 200 ms and the configured bounceback waveform is 30 ms. |
 | [`Display`](../Player%20Piano/src/Display.cpp) | Handles the 16×2 I²C LCD, encoder, and buttons. Provides volume, per-note velocity and PWM controls, and normal or bounceback test strikes. Initializes the note vector and calibration through ArduinoNvs and controls when incoming events may be scheduled. |
 | [`platformio.ini`](../Player%20Piano/platformio.ini) | Configures the Arduino ESP32 toolchain and branch-specific libraries and upload settings. Public firmware headers are in [`include/`](../Player%20Piano/include/). |
+
+## Browser acoustic calibration
+
+The WebSocket firmware advertises acoustic calibration capability during registration. The server may include a per-key acoustic profile in playback preparation. Manual bounds and a nine-point inverse loudness curve affect velocity mapping only during that WebSocket playback session. A mismatched PWM range bypasses the curve. The timing buffer and note scheduler retain their original responsibilities.
+
+Calibration probes run only while web playback is idle, actuator enable is active and the LCD permits remote playback. They address only enabled board channels, use existing waveform limits, force release on completion, cancellation or transport loss, and enforce a cooldown between strikes. Normal probes exercise the STARTUP, VELOCITY and HOLD phases. Optional perturbations reduce one phase input at a time. Bounceback probes issue individual strikes or short pairs using the existing bounceback phase settings, and report the actual interval so the microphone can assess retriggering. The bench must confirm the relation between these observations and physical movement before changing scheduler timings.
 
 ## Hardware and test assets
 
