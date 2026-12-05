@@ -4,6 +4,7 @@
 #include <SocketIOclient.h>
 #include <WiFi.h>
 #include <atomic>
+#include <bitset>
 #include <cstring>
 
 #include "PlaybackBuffer.h"
@@ -29,14 +30,17 @@
 void ScheduleOn(uint8_t note, uint8_t velocity, uint64_t deadlineMs);
 void ScheduleOff(uint8_t note, uint64_t deadlineMs);
 void ReleasePlayback();
+void PlayFreePlayKey(uint8_t id, bool pressed);
 
 namespace webPlayback {
 namespace {
 enum class CommandType { Prepare, Batch, Arm, Stop, Volume, Heartbeat };
+enum class FreePlayCommand : uint8_t { None, Key, Stop, Heartbeat };
 enum class NoticeType { Armed, Playing, Ended, Fault };
 
 struct Command {
   CommandType type;
+  FreePlayCommand freePlay;
   uint32_t id;
   uint32_t sequence;
   int64_t a;
@@ -78,6 +82,9 @@ bool transportConnected = false;  // Used by the network task only.
 bool welcomed = false;
 PlaybackBuffer buffer;
 bool muted = false;
+std::bitset<128> freePlayKeys;
+int64_t lastFreePlayHeartbeat = 0;
+constexpr int64_t heartbeatTimeoutUs = 1500000;
 #ifdef PIANO_PLAYBACK_TRACE
 struct Trace {
   const char *kind;
@@ -147,7 +154,7 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   if (data["v"] != protocolVersion) return;
   // Wait for the server's invitation after joining the Socket.IO namespace.
   if (strcmp(name, "pianoIdentify") == 0) {
-    constexpr char hello[] = "[\"deviceHello\",{\"v\":1}]";
+    constexpr char hello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true}]";
     socket.sendEvent(hello, sizeof(hello) - 1);
     return;
   }
@@ -170,7 +177,22 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
 
   Command command{};
   command.id = data["id"];
-  if (strcmp(name, "pianoPrepare") == 0) {
+  if (strcmp(name, "pianoFreePlayKey") == 0) {
+    if (!data["note"].is<uint8_t>() || !data["pressed"].is<bool>()) return;
+    const uint8_t note = data["note"];
+    const bool pressed = data["pressed"];
+    if (note < 21 || note > 108 ||
+        (pressed && (!data["volume"].is<uint8_t>() || data["volume"].as<uint8_t>() > 100 ||
+                     data["volume"].as<uint8_t>() == 0))) return;
+    command.freePlay = FreePlayCommand::Key;
+    command.a = note;
+    command.b = pressed;
+    if (pressed) command.volume = data["volume"];
+  } else if (strcmp(name, "pianoFreePlayStop") == 0) {
+    command.freePlay = FreePlayCommand::Stop;
+  } else if (strcmp(name, "pianoFreePlayHeartbeat") == 0) {
+    command.freePlay = FreePlayCommand::Heartbeat;
+  } else if (strcmp(name, "pianoPrepare") == 0) {
     if (!data["positionUs"].is<int64_t>() || !data["durationUs"].is<int64_t>() ||
         !data["volume"].is<uint8_t>() || data["volume"].as<uint8_t>() > 100) {
       overflowed.store(true);
@@ -297,7 +319,16 @@ void networkTask(void *) {
   }
 }
 
+void releaseFreePlay() {
+  if (!freePlayKeys.any()) return;
+  for (size_t note = 0; note < freePlayKeys.size(); ++note) {
+    if (freePlayKeys.test(note)) PlayFreePlayKey(note, false);
+  }
+  freePlayKeys.reset();
+}
+
 void stop(int64_t now, const char *reason = nullptr, bool lost = false) {
+  releaseFreePlay();
   if (buffer.state != State::Idle) {
     if (reason) report(NoticeType::Fault, now, reason);
     ReleasePlayback();
@@ -340,13 +371,29 @@ void poll(Settings &settings, bool canPlay) {
     stop(now, "Piano inbound queue overflow or invalid packet");
   }
   if (!canPlay) stop(now, "Piano is in local calibration mode");
+  const bool canFreePlay = canPlay && settings.getSolenoidState();
+  if (!canFreePlay || now - lastFreePlayHeartbeat >= heartbeatTimeoutUs) releaseFreePlay();
 
   Command command;
   for (size_t i = 0; i < 8 && xQueueReceive(commands, &command, 0) == pdTRUE; ++i) {
     now = esp_timer_get_time();
-    if (command.type == CommandType::Prepare) {
+    if (command.freePlay != FreePlayCommand::None) {
+      if (!canFreePlay || buffer.state != State::Idle || command.id != 0) continue;
+      lastFreePlayHeartbeat = now;
+      if (command.freePlay == FreePlayCommand::Stop) {
+        releaseFreePlay();
+      } else if (command.freePlay == FreePlayCommand::Key) {
+        const auto note = static_cast<uint8_t>(command.a);
+        const bool pressed = command.b;
+        if (freePlayKeys.test(note) == pressed) continue;
+        if (pressed) settings.setVolumeScaler(command.volume);
+        PlayFreePlayKey(note, pressed);
+        freePlayKeys.set(note, pressed);
+      }
+    } else if (command.type == CommandType::Prepare) {
       const bool replacing = buffer.state != State::Idle;
       if (buffer.prepare(command.id, command.a, command.b)) {
+        releaseFreePlay();
         if (replacing) ReleasePlayback();
         settings.setVolumeScaler(command.volume);
         muted = command.volume == 0;
@@ -392,7 +439,7 @@ void poll(Settings &settings, bool canPlay) {
   }
 
   now = esp_timer_get_time();
-  if (buffer.state != State::Idle && now - lastHeartbeat >= 1500000) {
+  if (buffer.state != State::Idle && now - lastHeartbeat >= heartbeatTimeoutUs) {
     stop(now, "Piano heartbeat timed out");
     return;
   }

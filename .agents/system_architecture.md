@@ -22,6 +22,12 @@ The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE back
 | [`Display`](../Player%20Piano/src/Display.cpp) | Handles the 16×2 I²C LCD, encoder, and buttons. Provides volume, per-note velocity and PWM controls, and normal or bounceback test strikes. Initializes the note vector and calibration through ArduinoNvs and controls when incoming events may be scheduled. |
 | [`platformio.ini`](../Player%20Piano/platformio.ini) | Configures the Arduino ESP32 toolchain and branch-specific libraries and upload settings. Public firmware headers are in [`include/`](../Player%20Piano/include/). |
 
+## Free play
+
+Free play is available on the WebSocket build and uses the same calibrated strike waveform as song playback. The server sends the global volume with each press. The firmware accepts free-play commands only while its song buffer is idle, actuator power is enabled, and the LCD permits remote playing. Release clears that key's pending waveform and turns its output off. Song preparation, local calibration, transport loss, queue overflow and a 1.5 s heartbeat timeout clear held free-play keys. The existing per-note timeout also limits sustained output.
+
+On `branch-free-play`, `pio run -e esp32doit-devkit-v1 -e esp32doit-devkit-v1-websocket -e esp32doit-devkit-v1-websocket-trace` and the native `test/web_playback_buffer.cpp` test passed. Physical key movement and loudness still require a bench check.
+
 ## Hardware and test assets
 
 - `Settings.h` maps MIDI notes 21–108 across six board ranges. The output channel is the board range’s upper note minus the incoming note number. Boards 1–5 are enabled at `0x40`–`0x44`, covering notes 21–100. Notes 101–108 are mapped to board 6 at `0x45`, which is disabled in this branch.

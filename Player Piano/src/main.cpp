@@ -535,17 +535,35 @@ void writeNotePwm(uint8_t midiId, uint8_t pwm) {
 }
 
 #ifdef PIANO_WEBSOCKET
+static void releaseNote(Note &note, uint64_t now) {
+  if (note.getNoteState()) {
+    webPlayback::recordOutput(note.getMidiId(), 0, now);
+    writeNotePwm(note.getMidiId(), 0);
+  }
+  note.returnCommands().clear();
+  note.setNoteState(false);
+  note.setLastScheduledState(false, now);
+  note.setLastBounceBackState(false);
+}
+
+void PlayFreePlayKey(uint8_t id, bool pressed) {
+  if (id < mySettings.MIN_NOTE_ID || id > mySettings.MAX_NOTE_ID) return;
+  const size_t index = id - mySettings.MIN_NOTE_ID;
+  if (index >= notes.size()) return;
+  Note &note = notes[index];
+  const uint64_t now = playbackMillis();
+  if (pressed) {
+    const uint64_t readyAt = note.getLastScheduledAt() + mySettings.DEACTIVATION_DURATION;
+    note.scheduleOn(mySettings.MIDI_MAX_VELOCITY, std::max(now, readyAt));
+  } else {
+    releaseNote(note, now);
+  }
+}
+
 void ReleasePlayback() {
   const uint64_t now = playbackMillis();
   for (Note &note : notes) {
-    if (note.getNoteState()) {
-      webPlayback::recordOutput(note.getMidiId(), 0, now);
-      writeNotePwm(note.getMidiId(), 0);
-    }
-    note.returnCommands().clear();
-    note.setNoteState(false);
-    note.setLastScheduledState(false, now);
-    note.setLastBounceBackState(false);
+    releaseNote(note, now);
   }
 }
 #endif
