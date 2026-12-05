@@ -40,6 +40,8 @@ Calibration probes run only while web playback is idle, actuator enable is activ
 - `esp32doit-devkit-v1-websocket` consumes version 1 of the device protocol in the server verification document. It supplies absolute local deadlines to the shared scheduler, flushes pending remote output on stop or transport loss, and uses the same PWM writes as BLE.
 - `esp32doit-devkit-v1-websocket-trace` adds batch, scheduling, and output markers. The network task drains the bounded trace queue so PWM processing never waits for the serial port.
 
+The WebSocket environments configure the ESP32 Wi-Fi station at `192.168.0.136/24` with `192.168.0.1` as the gateway and DNS server. The firmware prints the station's IP on serial when Wi-Fi connects.
+
 For a Wi-Fi bench build, put the following definitions in the ignored `Player Piano/include/Passwords.h`. Use the NestJS host's LAN address and Socket.IO port. A build without the header prints a message and leaves Wi-Fi playback disabled.
 
 ```cpp

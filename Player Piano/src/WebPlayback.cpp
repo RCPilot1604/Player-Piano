@@ -387,9 +387,18 @@ void sendCalibrationNotice(const CalibrationNotice &notice) {
 // Owns Wi-Fi, Socket.IO, and outgoing notices so network writes and trace
 // logging stay off the actuator loop.
 void networkTask(void *) {
+  const IPAddress localIp(192, 168, 0, 136);
+  const IPAddress gateway(192, 168, 0, 1);
+  const IPAddress subnet(255, 255, 255, 0);
+
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
+  if (!WiFi.config(localIp, gateway, subnet, gateway)) {
+    Serial.println("Piano Wi-Fi static IP configuration failed.");
+    vTaskDelete(nullptr);
+    return;
+  }
   WiFi.begin(PIANO_WIFI_SSID, PIANO_WIFI_PASSWORD);
   socket.begin(PIANO_SERVER_HOST, PIANO_SERVER_PORT, "/socket.io/?EIO=4");
   socket.onEvent(socketEvent);
