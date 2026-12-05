@@ -9,6 +9,8 @@
 #include "Note.h"
 #include "Settings.h"
 
+// Owns the LCD menu state and maps physical controls to live settings, per-key
+// calibration, and local test strikes.
 class Display{
 private:
   std::vector<Note> &notes;
@@ -59,6 +61,8 @@ private:
   int FLASH_PERIOD = 500;
   
 public:
+  // Binds the display to the same settings and note collection used by
+  // playback.
   Display(Settings &mySettings, std::vector<Note> &notes) : mySettings(mySettings), notes(notes){}
   void LCDBegin();
   void flashCursor();

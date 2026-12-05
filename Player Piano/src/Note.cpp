@@ -1,9 +1,13 @@
 #include "Note.h"
 
+// Exposes the key's PWM steps to the loop, which writes and removes due steps.
 std::vector<Commands> &Note::returnCommands(){
   return this->commandList;
 }
 
+// Removes up to index steps from the end of the queue so the scheduler can
+// replace a pending waveform. Returns the first removed deadline, or zero if
+// none.
 uint64_t Note::eraseCommands(uint8_t index){
   if (index == 0 || commandList.empty()) {
     return 0;
@@ -16,6 +20,9 @@ uint64_t Note::eraseCommands(uint8_t index){
   return startAt;
 }
 
+// Recognizes a queued normal activation before its surge begins and outputs the
+// hold deadline. Lets the scheduler revise short notes while the full stroke is
+// still pending.
 bool Note::getPendingActivationHoldAt(uint64_t now, uint64_t &holdAt) {
   if (!lastScheduledState || isLastScheduledBB || lastScheduledAt < now || commandList.size() < 3) {
     return false;
@@ -33,6 +40,8 @@ bool Note::getPendingActivationHoldAt(uint64_t now, uint64_t &holdAt) {
   holdAt = hold->getRunAt();
   return true;
 }
+// Expands a strike into surge, strength, and hold steps. TD starts the waveform
+// in local milliseconds.
 void Note::scheduleOn(uint8_t vel, uint64_t TD){
   if(vel > mySettings.MIDI_MIN_VELOCITY){ //velocity has to be larger than the MIN_VELOCITY
     uint8_t scaledVel = calculateVelocity(vel);
@@ -45,11 +54,14 @@ void Note::scheduleOn(uint8_t vel, uint64_t TD){
     setLastBounceBackState(false);
   }
 }
+// Queues the release duty cycle at TD and records the new planned key state.
 void Note::scheduleOff(uint64_t TD){
   commandList.push_back(Commands(mySettings.MIN_PWM,TD));
   setLastScheduledState(false, TD);
   setLastBounceBackState(false);
 }
+// Queues a short bounceback waveform beginning at TD. It includes its own
+// release, so it can fit a short strike window without a separate Note Off.
 void Note::scheduleBB(int pwm, uint64_t TD){
   //Serial.println("Schedule Bounce Back");
   commandList.push_back(Commands(mySettings.BB_ON_PWM, TD)); //schedule the command for high current rush
@@ -61,12 +73,18 @@ void Note::scheduleBB(int pwm, uint64_t TD){
   setLastScheduledState(false, TD+mySettings.BOUNCEBACK_DURATION);
   setLastBounceBackState(true);
 }
+// Looks up a queued step's PWM by its one-based distance from the back. The
+// caller must supply an index within the queue.
 int Note::getOldPWM(uint8_t index){
   return this->commandList[commandList.size()-index].getPwm(); //index starts from 1 not 0
 }
+// Returns the MIDI pitch used to route this key to its driver channel.
 byte Note::getMidiId(){
   return this->midiId;
 }
+// Applies per-key velocity bounds and shared volume. For WebSocket sessions, an
+// inverse loudness curve is usable only with the PWM limits under which it was
+// measured.
 uint8_t Note::calculateVelocity(byte midiVelocity){
   uint8_t low = minVelocity;
   uint8_t high = maxVelocity;
@@ -100,9 +118,12 @@ uint8_t Note::calculateVelocity(byte midiVelocity){
   //Serial.print("scaled vel = "); Serial.println(scaledVel);
   return scaledVel;
 }
+// Returns the velocity phase length in milliseconds. Higher scaled velocities
+// use a shorter phase.
 int Note::velocityDuration(uint8_t scaledVelocity) const {
   return round(mySettings.VELOCITY_DURATION - 25 * scaledVelocity / 127.0);
 }
+// Maps the scaled MIDI velocity linearly into the calibrated duty-cycle range.
 uint8_t Note::calculatePWM(uint8_t scaledVelocity){
   //Serial.print("MaxDPWM = "); Serial.println(mySettings.getMaxDPWM());
   //Serial.print("MinDPWM = "); Serial.println(mySettings.getMinDPWM());
@@ -112,42 +133,55 @@ uint8_t Note::calculatePWM(uint8_t scaledVelocity){
   //Serial.print("mappedPWM = "); Serial.println(mappedPWM);
   return mappedPWM;
 }
+// Records whether the key is currently considered active after output
+// processing.
 void Note::setNoteState(bool state){
   this->noteState = state;
 }
+// Returns the key's executed state for release and timeout decisions.
 boolean Note::getNoteState(){
   return this->noteState;
 }
+// Reports whether the last planned waveform was a self-releasing bounceback.
 boolean Note::getLastBounceBackState(){
   return this->isLastScheduledBB;
 }
+// Records the last waveform type so the scheduler can recognize a planned
+// bounceback.
 void Note::setLastBounceBackState(bool state){
   this->isLastScheduledBB = state;
 }
+// Returns the local millisecond timestamp recorded with the last planned state.
 uint64_t Note::getLastScheduledAt(){
   return this->lastScheduledAt;
 }
 
+// Returns the on or off state expected after the last queued transition.
 boolean Note::getLastScheduledState(){
   return this->lastScheduledState;
 }
   
+// Updates the planned key state and its timestamp together for conflict checks.
 void Note::setLastScheduledState(bool state, uint64_t timenow){
   this->lastScheduledState = state;
   this->lastScheduledAt = timenow;
 }
 
+// Returns this key's upper bound for the local velocity mapping.
 uint8_t Note::getMaxVel(){
   return this->maxVelocity;
 }
+// Returns this key's lower bound for the local velocity mapping.
 uint8_t Note::getMinVel(){
   return this->minVelocity;
 }
 
 
+// Updates the upper velocity bound used for future strokes on this key.
 void Note::setMaxVel(uint8_t maxVel){
   this->maxVelocity = maxVel;
 }
+// Updates the lower velocity bound used for future strokes on this key.
 void Note::setMinVel(uint8_t minVel){
   this->minVelocity = minVel;
 }

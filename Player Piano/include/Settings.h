@@ -2,6 +2,8 @@
 #include <Arduino.h>
 #include <stdint.h>
 
+// Centralizes shared hardware limits, stroke timings, and live playback
+// settings used by the display and scheduler.
 class Settings{
 private:
   uint8_t MAX_D_PWM; //this is the variable that will store the Max PWM values
@@ -10,11 +12,14 @@ private:
 public:
 #ifdef PIANO_WEBSOCKET
   static constexpr int acousticKnots = 9;
+  // Stores a key's optional manual velocity bounds and inverse loudness curve.
+  // Sentinel values distinguish unset entries from MIDI velocities.
   struct AcousticKey {
     uint8_t min = 255;
     uint8_t max = 255;
     uint8_t curve[acousticKnots] = {255};
   };
+  // Groups the 88 acoustic key records with the PWM range used to measure them.
   struct AcousticProfile {
     uint8_t minPwm = 255;
     uint8_t maxPwm = 255;
