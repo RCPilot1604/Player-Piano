@@ -1,3 +1,18 @@
 Player Piano/.vscode/settings.json
 Player Piano/.vscode/extensions.json
 git-filter-repo.txt
+
+# Local credentials and TLS private keys
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.htpasswd
+.htpasswd.*
+privkey*.pem
+key.pem
+private-key*.pem
+*.key
+*.p12
+*.pfx
