@@ -3,6 +3,6 @@
 int Commands::getPwm(){
   return this->pwm;
 }
-unsigned long Commands::getRunAt(){
+uint64_t Commands::getRunAt(){
   return this->runAt;
 }

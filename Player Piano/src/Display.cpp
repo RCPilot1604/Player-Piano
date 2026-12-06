@@ -314,11 +314,11 @@ void Display::handleEncdrClick() {
      case 4: //Normal < || Bounce <
       uint8_t velocity = notes[CURRENT_NOTE-mySettings.MIN_NOTE_ID].getMaxVel();
       if(currentSubstate == 1){
-        notes[CURRENT_NOTE-mySettings.MIN_NOTE_ID].scheduleOn(velocity,millis()+mySettings.DELAY_TIME);
-        notes[CURRENT_NOTE-mySettings.MIN_NOTE_ID].scheduleOff(millis()+mySettings.DELAY_TIME+mySettings.ACTIVATION_DURATION);
+        notes[CURRENT_NOTE-mySettings.MIN_NOTE_ID].scheduleOn(velocity,playbackMillis() + mySettings.DELAY_TIME);
+        notes[CURRENT_NOTE-mySettings.MIN_NOTE_ID].scheduleOff(playbackMillis() + mySettings.DELAY_TIME+mySettings.ACTIVATION_DURATION);
       }else{
         uint8_t pwm = notes[CURRENT_NOTE-mySettings.MIN_NOTE_ID].calculatePWM(velocity);
-        notes[CURRENT_NOTE-mySettings.MIN_NOTE_ID].scheduleBB(pwm,millis()+mySettings.DELAY_TIME);
+        notes[CURRENT_NOTE-mySettings.MIN_NOTE_ID].scheduleBB(pwm,playbackMillis() + mySettings.DELAY_TIME);
       }
       break;
   }

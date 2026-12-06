@@ -6,10 +6,10 @@
 class Commands{
   private:
     int pwm;
-    unsigned long runAt;
+    uint64_t runAt;
   public:
-    Commands(int pwm, unsigned long runAt) : pwm(pwm), runAt(runAt) {}
+    Commands(int pwm, uint64_t runAt) : pwm(pwm), runAt(runAt) {}
     int getPwm();
-    unsigned long getRunAt();
+    uint64_t getRunAt();
 };
 #endif
