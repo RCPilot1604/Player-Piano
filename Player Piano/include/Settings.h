@@ -10,6 +10,20 @@ private:
   uint8_t MIN_D_PWM; //this is the variable that will store the Min PWM values
   uint8_t volumeScaler = 100; //this is the volume scaler
 public:
+#ifdef PIANO_WEBSOCKET
+  static constexpr int acousticKnots = 9;
+  struct AcousticKey {
+    uint8_t min = 255;
+    uint8_t max = 255;
+    uint8_t curve[acousticKnots] = {255};
+  };
+  struct AcousticProfile {
+    uint8_t minPwm = 255;
+    uint8_t maxPwm = 255;
+    AcousticKey keys[88];
+  };
+  const AcousticProfile *acousticProfile = nullptr;
+#endif
   void setMaxDPWM(uint8_t pwm);
   void setMinDPWM(uint8_t pwm);
   uint8_t getMaxDPWM();
