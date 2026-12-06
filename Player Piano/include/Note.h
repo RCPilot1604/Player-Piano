@@ -62,6 +62,5 @@ class Note{
     int getPulseDuration();
     uint8_t calculateVelocity(uint8_t midiVelocity);
     uint8_t calculatePWM(uint8_t scaledVelocity);
-    int velocityDuration(uint8_t scaledVelocity) const;
 };
 #endif

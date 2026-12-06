@@ -1,6 +1,6 @@
 # Player Piano system architecture
 
-Branch `branch-auto-calibration`
+Branch `codex/websocket-playback`
 
 The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE backend. The 16×2 LCD and rotary encoder provide local tuning and test controls.
 
@@ -22,11 +22,11 @@ The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE back
 | [`Display`](../Player%20Piano/src/Display.cpp) | Handles the 16×2 I²C LCD, encoder, and buttons. Provides volume, per-note velocity and PWM controls, and normal or bounceback test strikes. Initializes the note vector and calibration through ArduinoNvs and controls when incoming events may be scheduled. |
 | [`platformio.ini`](../Player%20Piano/platformio.ini) | Configures the Arduino ESP32 toolchain and branch-specific libraries and upload settings. Public firmware headers are in [`include/`](../Player%20Piano/include/). |
 
-## Browser acoustic calibration
+## Free play
 
-The WebSocket firmware advertises acoustic calibration capability during registration. The server may include a per-key acoustic profile in playback preparation. Manual bounds and a nine-point inverse loudness curve affect velocity mapping only during that WebSocket playback session. A mismatched PWM range bypasses the curve. The timing buffer and note scheduler retain their original responsibilities.
+Free play is available on the WebSocket build and uses the same calibrated strike waveform as song playback. The server sends the global volume with each press. The firmware accepts free-play commands only while its song buffer is idle, actuator power is enabled, and the LCD permits remote playing. Release clears that key's pending waveform and turns its output off. Song preparation, local calibration, transport loss, queue overflow and a 1.5 s heartbeat timeout clear held free-play keys. The existing per-note timeout also limits sustained output.
 
-Calibration probes run only while web playback is idle, actuator enable is active and the LCD permits remote playback. They address only enabled board channels, use existing waveform limits, force release on completion, cancellation or transport loss, and enforce a cooldown between strikes. Normal probes exercise the STARTUP, VELOCITY and HOLD phases. Optional perturbations reduce one phase input at a time. Bounceback probes issue individual strikes or short pairs using the existing bounceback phase settings, and report the actual interval so the microphone can assess retriggering. The bench must confirm the relation between these observations and physical movement before changing scheduler timings.
+On `branch-free-play`, `pio run -e esp32doit-devkit-v1 -e esp32doit-devkit-v1-websocket -e esp32doit-devkit-v1-websocket-trace` and the native `test/web_playback_buffer.cpp` test passed. Physical key movement and loudness still require a bench check.
 
 ## Hardware and test assets
 
@@ -39,8 +39,6 @@ Calibration probes run only while web playback is idle, actuator enable is activ
 - `esp32doit-devkit-v1` builds BLE-MIDI with the fork pinned at `38393e1` and NimBLE-Arduino 2.6.0. BLE schedules from local arrival time, with received-note logging enabled as on the base branch.
 - `esp32doit-devkit-v1-websocket` consumes version 1 of the device protocol in the server verification document. It supplies absolute local deadlines to the shared scheduler, flushes pending remote output on stop or transport loss, and uses the same PWM writes as BLE.
 - `esp32doit-devkit-v1-websocket-trace` adds batch, scheduling, and output markers. The network task drains the bounded trace queue so PWM processing never waits for the serial port.
-
-The WebSocket environments configure the ESP32 Wi-Fi station at `192.168.0.136/24` with `192.168.0.1` as the gateway and DNS server. The firmware prints the station's IP on serial when Wi-Fi connects.
 
 For a Wi-Fi bench build, put the following definitions in the ignored `Player Piano/include/Passwords.h`. Use the NestJS host's LAN address and Socket.IO port. A build without the header prints a message and leaves Wi-Fi playback disabled.
 

@@ -551,59 +551,36 @@ void writeNotePwm(uint8_t midiId, uint8_t pwm) {
 }
 
 #ifdef PIANO_WEBSOCKET
-// Checks whether the MIDI note has a channel on a compiled-in PWM board.
-bool calibrationKeyEnabled(uint8_t id) {
-#ifdef PCA_CONNECTED
-#ifdef BOARD_ONE
-  if (id >= mySettings.BOARD_1_MIN_ID && id <= mySettings.BOARD_1_MAX_ID) return true;
-#endif
-#ifdef BOARD_TWO
-  if (id >= mySettings.BOARD_2_MIN_ID && id <= mySettings.BOARD_2_MAX_ID) return true;
-#endif
-#ifdef BOARD_THREE
-  if (id >= mySettings.BOARD_3_MIN_ID && id <= mySettings.BOARD_3_MAX_ID) return true;
-#endif
-#ifdef BOARD_FOUR
-  if (id >= mySettings.BOARD_4_MIN_ID && id <= mySettings.BOARD_4_MAX_ID) return true;
-#endif
-#ifdef BOARD_FIVE
-  if (id >= mySettings.BOARD_5_MIN_ID && id <= mySettings.BOARD_5_MAX_ID) return true;
-#endif
-#ifdef BOARD_SIX
-  if (id >= mySettings.BOARD_6_MIN_ID && id <= mySettings.BOARD_6_MAX_ID) return true;
-#endif
-#endif
-  return false;
-}
-
-// Checks that ordinary playback has no active keys or queued commands before a
-// calibration probe can use the outputs.
-bool calibrationKeysIdle() {
-  for (Note &note : notes) {
-    if (note.getNoteState() || !note.returnCommands().empty()) return false;
+static void releaseNote(Note &note, uint64_t now) {
+  if (note.getNoteState()) {
+    webPlayback::recordOutput(note.getMidiId(), 0, now);
+    writeNotePwm(note.getMidiId(), 0);
   }
-  return true;
+  note.returnCommands().clear();
+  note.setNoteState(false);
+  note.setLastScheduledState(false, now);
+  note.setLastBounceBackState(false);
 }
 
-// Returns the per-key calibration state for a MIDI note in the configured
-// range.
-Note &calibrationKey(uint8_t id) {
-  return notes[id - mySettings.MIN_NOTE_ID];
+void PlayFreePlayKey(uint8_t id, bool pressed) {
+  if (id < mySettings.MIN_NOTE_ID || id > mySettings.MAX_NOTE_ID) return;
+  const size_t index = id - mySettings.MIN_NOTE_ID;
+  if (index >= notes.size()) return;
+  Note &note = notes[index];
+  const uint64_t now = playbackMillis();
+  if (pressed) {
+    const uint64_t readyAt = note.getLastScheduledAt() + mySettings.DEACTIVATION_DURATION;
+    note.scheduleOn(mySettings.MIDI_MAX_VELOCITY, std::max(now, readyAt));
+  } else {
+    releaseNote(note, now);
+  }
 }
 
-// Clears pending playback commands and drives active or pending keys to zero.
-// Used when a WebSocket session stops or loses its transport.
+// Releases active keys and clears their pending PWM steps when playback stops.
 void ReleasePlayback() {
   const uint64_t now = playbackMillis();
   for (Note &note : notes) {
-    if (note.getNoteState()) {
-      webPlayback::recordOutput(note.getMidiId(), 0, now);
-      writeNotePwm(note.getMidiId(), 0);
-    }
-    note.returnCommands().clear();
-    note.setNoteState(false);
-    note.setLastScheduledState(false, now);
-    note.setLastBounceBackState(false);
+    releaseNote(note, now);
   }
 }
 #endif
