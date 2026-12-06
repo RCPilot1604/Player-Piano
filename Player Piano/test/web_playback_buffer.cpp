@@ -6,6 +6,8 @@
 
 using namespace webPlayback;
 
+// Checks that a split chord waits for complete coverage and final-tick releases
+// reach the scheduler before completion.
 void chordAndFinalTick() {
   PlaybackBuffer buffer;
   std::vector<std::pair<Event, int64_t>> scheduled;
@@ -37,6 +39,8 @@ void chordAndFinalTick() {
   assert(buffer.dispatch(900000, schedule) == Result::Ignored);
 }
 
+// Exercises duplicate and stale batches, underrun, and session ID reset on
+// reconnect.
 void staleSequenceAndInterruption() {
   PlaybackBuffer buffer;
   auto ignore = [](const Event &, int64_t) {};
@@ -61,6 +65,7 @@ void staleSequenceAndInterruption() {
   assert(buffer.prepare(1, 0, 1000000));
 }
 
+// Verifies that a missed deadline faults before delivering the late event.
 void lateEventIsNeverDispatched() {
   PlaybackBuffer buffer;
   assert(buffer.prepare(1, 0, 500000));
@@ -70,6 +75,8 @@ void lateEventIsNeverDispatched() {
   assert(buffer.dispatch(200001, [](const Event &, int64_t) { assert(false); }) == Result::MissedDeadline);
 }
 
+// Runs the host-side playback buffer assertions without Arduino or PWM
+// hardware.
 int main() {
   chordAndFinalTick();
   staleSequenceAndInterruption();

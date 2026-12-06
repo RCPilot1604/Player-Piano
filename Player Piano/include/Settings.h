@@ -2,6 +2,8 @@
 #include <Arduino.h>
 #include <stdint.h>
 
+// Centralizes shared hardware limits, stroke timings, and live playback
+// settings used by the display and scheduler.
 class Settings{
 private:
   uint8_t MAX_D_PWM; //this is the variable that will store the Max PWM values

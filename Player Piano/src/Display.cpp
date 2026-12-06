@@ -2,6 +2,7 @@
 
 #define MEMORY_DEBUG //uncomment this to view debug messages relating to NVS
 
+// Blinks the edit indicator at the active row without redrawing the screen.
 void Display::flashCursor() {
   if (millis() - FLASH_TIMER > FLASH_PERIOD) {
     if (flash) {
@@ -13,6 +14,8 @@ void Display::flashCursor() {
     FLASH_TIMER = millis();
   }
 }
+// Configures the encoder and buttons, loads calibration from NVS, and starts
+// the LCD on its initial screen.
 void Display::LCDBegin() {
   pinMode(ROTARY_ENC_A, INPUT_PULLUP);
   pinMode(ROTARY_ENC_B, INPUT_PULLUP);
@@ -40,11 +43,14 @@ void Display::LCDBegin() {
   placeholder2 = CURRENT_NOTE;
   showStateScreen(currentState);  
 }
+// Runs one pass of input polling and cursor feedback from the Arduino loop.
 void Display::runProcesses() { //this function executes all the essential Display processes
   if (flashing) flashCursor();
   checkDisplayStates();
 }
 
+// Polls the encoder and debounced buttons, dispatching changes to the menu
+// handlers.
 void Display::checkDisplayStates() {
 
   rotaryEncA.loop();
@@ -88,6 +94,8 @@ void Display::checkDisplayStates() {
   }
 }
 
+// Adjusts the value selected by the current screen and substate. Edit
+// placeholders let the operator preview a value before committing it.
 void Display::handleEncoder(boolean dir) {
   Serial.print("Encoder was turned in the "); Serial.print(dir?"CW":"CCW"); Serial.println(" direction");
   uint8_t col = 0;
@@ -174,6 +182,8 @@ void Display::handleEncoder(boolean dir) {
   }
 }
 
+// Handles left and right navigation through display screens or calibration keys
+// according to the current menu state.
 void Display::handleDirBtnClick(boolean dir) {
   Serial.print("Direction Button was clicked: "); Serial.println(dir ? "Left" : "Right");
   if (0 < currentState && currentState < 4) { //if we are in the settings scrollable zone
@@ -207,6 +217,8 @@ void Display::handleDirBtnClick(boolean dir) {
     showStateScreen(currentState); //update the screen
   }
 }
+// Confirms the current menu action, such as saving a calibration edit to NVS or
+// scheduling a local test stroke.
 void Display::handleEncdrClick() {
   Serial.println("Encoder was clicked");
   switch (currentState) {
@@ -324,6 +336,7 @@ void Display::handleEncdrClick() {
   }
 }
 
+// Returns to the home screen and clears the current edit selection.
 void Display::handleHomeBtnClick() {
   Serial.println("Home Button was clicked");
   currentState = 0;
@@ -331,6 +344,8 @@ void Display::handleHomeBtnClick() {
   showStateScreen(currentState);
 }
 
+// Writes a field at the given LCD column and row so changing one value leaves
+// the rest of the screen intact.
 void Display::replaceContent(byte posCol, byte posRow, String msg) {
   lcd.setCursor(posCol, posRow);
   for (uint8_t i = 0; i < msg.length(); i++) {
@@ -339,6 +354,8 @@ void Display::replaceContent(byte posCol, byte posRow, String msg) {
   lcd.setCursor(posCol, posRow);
   lcd.print(msg);
 }
+// Draws the selected menu screen and updates the event-input gate so local test
+// and calibration screens can control the keys.
 void Display::showStateScreen(byte screen) {
   Serial.print("Showing screen: "); Serial.println(screen);
   if(screen==1 || screen ==0) canSendBLE = true; 
@@ -376,6 +393,8 @@ void Display::showStateScreen(byte screen) {
   lcd.setCursor(0, 1);
   lcd.print(secondRow);
 }
+// Builds the per-key Note objects from stored velocity bounds and initializes
+// the runtime PWM limits from nonvolatile settings.
 void Display::setupNVS(){
   mynvs.begin("settings");
   //create the vector of notes using EEPROM (if avail) or DEFAULT values

@@ -11,17 +11,27 @@ constexpr int64_t lookaheadUs = 200000;
 constexpr int64_t prebufferUs = 500000;
 constexpr int64_t maxDurationUs = 86400000000LL;
 
+// Carries a key event with an absolute score offset in microseconds. The buffer
+// translates it to the local clock when dispatching.
 struct Event {
   int64_t atUs;
   uint8_t note;
   uint8_t velocity;  // Zero means Note Off.
 };
 
+// Tracks whether the buffer is idle, collecting events, waiting for its local
+// start, or advancing through the score.
 enum class State { Idle, Buffering, Armed, Playing };
+// Distinguishes accepted or stale input from protocol errors and local timing
+// failures.
 enum class Result { Accepted, Ignored, Fault, BufferExhausted, MissedDeadline };
 
+// Bridges network batches and local playback deadlines. A fixed-size ring keeps
+// memory bounded and lets the Arduino loop dispatch without doing network I/O.
 class PlaybackBuffer {
 public:
+  // Starts buffering a newer session at the requested score position. Session
+  // IDs reject late work from a stopped session.
   bool prepare(uint32_t id, int64_t position, int64_t duration) {
     if (!id || id <= newestId) return false;
     if (position < 0 || duration < position || duration > maxDurationUs) return false;
@@ -38,6 +48,9 @@ public:
     return true;
   }
 
+  // Validates a sequenced batch before changing the ring. The through marker
+  // certifies complete coverage up to that score time, even when the batch
+  // contains no events.
   Result append(uint32_t id, uint32_t sequence, int64_t through, const Event *events, size_t count) {
     if (id != sessionId || state == State::Idle || sequence < nextSequence) return Result::Ignored;
     if (sequence != nextSequence || count > batchSize || length + count > queue.size() ||
@@ -58,6 +71,8 @@ public:
     return Result::Accepted;
   }
 
+  // Sets the first local deadline one lookahead ahead after enough score time
+  // has buffered to start reliably.
   bool arm(int64_t now) {
     const int64_t needed = startPosition + prebufferUs;
     if (state != State::Buffering || throughUs < (needed < durationUs ? needed : durationUs)) return false;
@@ -66,15 +81,23 @@ public:
     return true;
   }
 
+  // Returns the sequence expected for the next new batch in this session.
   uint32_t nextBatchSequence() const { return nextSequence; }
+  // Returns the score offset in microseconds through which the sender has
+  // promised complete coverage.
   int64_t bufferedThrough() const { return throughUs; }
 
+  // Returns the current score offset in microseconds, clamped to the end of the
+  // score.
   int64_t position(int64_t now) const {
     if (state != State::Playing || now < startClock) return startPosition;
     const int64_t time = startPosition + now - startClock;
     return time < durationUs ? time : durationUs;
   }
 
+  // Hands imminent events to the actuator scheduler with absolute local
+  // deadlines in microseconds. Reports when score coverage runs out or an event
+  // is already late.
   template<class Schedule>
   Result dispatch(int64_t now, Schedule schedule) {
     if (state != State::Armed && state != State::Playing) return Result::Ignored;
@@ -92,11 +115,15 @@ public:
     return Result::Accepted;
   }
 
+  // Checks that the full score has arrived, all events were handed off, and the
+  // final score deadline has passed.
   bool atEnd(int64_t now) const {
     return state == State::Playing && throughUs == durationUs && !length &&
            now >= startClock + durationUs - startPosition;
   }
 
+  // Discards the active session. Clear the session ID watermark only on
+  // disconnect so the next server connection can start its own sequence.
   void clear(bool disconnected = false) {
     state = State::Idle;
     sessionId = 0;

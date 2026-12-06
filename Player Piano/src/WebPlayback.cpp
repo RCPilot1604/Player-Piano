@@ -34,10 +34,14 @@ void PlayFreePlayKey(uint8_t id, bool pressed);
 
 namespace webPlayback {
 namespace {
+// Identifies work the network task hands to the playback loop.
 enum class CommandType { Prepare, Batch, Arm, Stop, Volume, Heartbeat };
 enum class FreePlayCommand : uint8_t { None, Key, Stop, Heartbeat };
+// Identifies playback status updates sent from the loop to the network task.
 enum class NoticeType { Armed, Playing, Ended, Fault };
 
+// Carries one validated network command across the bounded queue to the
+// playback loop. a and b carry timing values specific to the command type.
 struct Command {
   CommandType type;
   FreePlayCommand freePlay;
@@ -50,6 +54,8 @@ struct Command {
   Event events[batchSize];
 };
 
+// Captures session progress and accepted batch coverage on the playback loop
+// for socket reporting.
 struct Notice {
   uint32_t id;
   NoticeType type;
@@ -62,8 +68,12 @@ struct Notice {
   const char *reason;
 };
 
+// Adapts the Socket.IO client to send small outgoing events as a single
+// WebSocket text frame.
 class PianoSocket : public SocketIOclient {
 public:
+  // Prefixes the serialized event with the Engine.IO and Socket.IO packet types
+  // and sends it as text. Returns false if the event exceeds the packet buffer.
   bool sendEvent(const char *payload, size_t length) {
     // WebSocketsClient can write the complete small frame in one TCP write.
     uint8_t packet[386] = {eIOtype_MESSAGE, sIOtype_EVENT};
@@ -86,6 +96,7 @@ std::bitset<128> freePlayKeys;
 int64_t lastFreePlayHeartbeat = 0;
 constexpr int64_t heartbeatTimeoutUs = 1500000;
 #ifdef PIANO_PLAYBACK_TRACE
+// Stores one timestamped diagnostic marker for the network task to print.
 struct Trace {
   const char *kind;
   uint32_t id;
@@ -99,6 +110,8 @@ struct Trace {
 QueueHandle_t traces;
 std::atomic<uint32_t> lostTraces{0};
 
+// Queues a timing marker without waiting for serial I/O. Counts markers lost
+// when the trace queue fills.
 void trace(const char *kind, uint32_t id, uint32_t value, uint8_t note = 0,
            int64_t scoreUs = -1, int64_t deadlineUs = -1) {
   if (!traces) return;
@@ -109,6 +122,8 @@ void trace(const char *kind, uint32_t id, uint32_t value, uint8_t note = 0,
 int64_t lastHeartbeat = 0;
 int64_t lastReport = 0;
 
+// Takes a scheduler-side status snapshot. Lifecycle notices can displace an
+// older queued notice when the queue is full.
 void report(NoticeType type, int64_t now, const char *reason = nullptr) {
   const Notice notice{buffer.sessionId, type, buffer.position(now), buffer.bufferedThrough(),
                       buffer.nextBatchSequence(),
@@ -124,6 +139,8 @@ void report(NoticeType type, int64_t now, const char *reason = nullptr) {
   }
 }
 
+// Clears connection-specific queues and signals the playback loop to release
+// outputs on transport loss.
 void resetTransport() {
   transportConnected = false;
   welcomed = false;
@@ -132,6 +149,8 @@ void resetTransport() {
   disconnected.store(true);
 }
 
+// Handles connection events and validates incoming Socket.IO payloads on the
+// network task. Passes actuator commands to the loop through bounded queues.
 void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   if (type == sIOtype_DISCONNECT) {
     resetTransport();
@@ -239,6 +258,8 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   if (xQueueSend(commands, &command, 0) != pdTRUE) overflowed.store(true);
 }
 
+// Owns Wi-Fi, Socket.IO, and outgoing notices so network writes and trace
+// logging stay off the actuator loop.
 void networkTask(void *) {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
@@ -327,6 +348,9 @@ void releaseFreePlay() {
   freePlayKeys.reset();
 }
 
+// Ends the current playback session, reports a fault when supplied, and
+// releases scheduled output. Transport loss also resets the session ID
+// watermark.
 void stop(int64_t now, const char *reason = nullptr, bool lost = false) {
   releaseFreePlay();
   if (buffer.state != State::Idle) {
@@ -337,6 +361,8 @@ void stop(int64_t now, const char *reason = nullptr, bool lost = false) {
 }
 }  // namespace
 
+// Creates the transfer queues and starts the dedicated network task when Wi-Fi
+// playback is configured.
 bool begin() {
   if (!PIANO_WIFI_SSID[0] || !PIANO_SERVER_HOST[0]) {
     Serial.println("WebSocket disabled. Set PIANO_WIFI_SSID and PIANO_SERVER_HOST in Passwords.h.");
@@ -362,6 +388,8 @@ bool begin() {
   return false;
 }
 
+// Drains queued song and free-play commands on the actuator loop and
+// translates upcoming score events into local scheduler deadlines.
 void poll(Settings &settings, bool canPlay) {
   if (!commands) return;
   int64_t now = esp_timer_get_time();
@@ -468,11 +496,15 @@ void poll(Settings &settings, bool canPlay) {
 }
 
 #ifdef PIANO_PLAYBACK_TRACE
+// Records the PWM write attempt alongside its deadline so trace analysis can
+// measure local scheduling error.
 void recordOutput(uint8_t note, uint8_t pwm, uint64_t deadlineMs) {
   trace("pwm", buffer.sessionId, pwm, note, -1, deadlineMs * 1000);
 }
 #endif
 
+// Checks for score completion after the loop has written this frame's due PWM
+// steps, then reports completion and releases the session.
 void finishFrame() {
   const int64_t now = esp_timer_get_time();
   // PWM commands use millisecond deadlines rounded up. Give the final tick that same deadline.

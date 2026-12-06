@@ -9,6 +9,9 @@
 
 #ifndef NOTE_H
 #define NOTE_H
+// Owns one key's velocity calibration and queued actuator waveform. The
+// scheduler uses queued state to plan strokes and executed state to track the
+// physical output.
 class Note{
   private: 
     Settings &mySettings; //create a settings object
@@ -23,6 +26,8 @@ class Note{
     bool isLastScheduledBB; 
     
   public:
+    // Creates an idle key bound to the shared settings and its saved MIDI
+    // velocity bounds.
     Note(Settings &mySettings, uint8_t midiId, uint8_t maxVelocity, uint8_t minVelocity) 
     : mySettings(mySettings), midiId(midiId), maxVelocity(maxVelocity), minVelocity(minVelocity), noteState(false), lastScheduledState(false), lastScheduledAt(playbackMillis()), isLastScheduledBB(false) {}
 

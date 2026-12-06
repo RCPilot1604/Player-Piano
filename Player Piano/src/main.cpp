@@ -73,13 +73,18 @@ uint8_t counter = 0;  //initialize a counter that holds the total number of note
 uint8_t oldCounter = 0;
 unsigned long commandTimer = 0;
 
+// Lights the connection LED when the BLE MIDI transport is connected.
 void OnConnected() {
   digitalWrite(LED_BUILTIN, HIGH);
 }
 
+// Clears the connection LED when the BLE MIDI peer disconnects.
 void OnDisconnected() {
   digitalWrite(LED_BUILTIN, LOW);
 }
+// Schedules a strike at TD (local milliseconds). Compare the current key state
+// with the queued state to decide whether to keep a normal stroke, revise a
+// pending stroke, or fit a short bounceback into the available time.
 void ScheduleOn(uint8_t id, uint8_t velocity, uint64_t TD) {
   if (id >= mySettings.MIN_NOTE_ID && id <= mySettings.MAX_NOTE_ID &&
       static_cast<size_t>(id - mySettings.MIN_NOTE_ID) < notes.size()) {
@@ -239,6 +244,9 @@ void ScheduleOn(uint8_t id, uint8_t velocity, uint64_t TD) {
 #endif
   }
 }
+// Schedules a release at TD (local milliseconds). Resolve the release against
+// any queued activation so a short note can finish its strike or use a self-
+// releasing bounceback.
 void ScheduleOff(uint8_t id, uint64_t TD) {
   if (id >= mySettings.MIN_NOTE_ID && id <= mySettings.MAX_NOTE_ID &&
       static_cast<size_t>(id - mySettings.MIN_NOTE_ID) < notes.size()) {
@@ -329,6 +337,8 @@ void ScheduleOff(uint8_t id, uint64_t TD) {
 #endif
   }
 }
+// Routes BLE strikes through the shared scheduler using arrival time plus
+// lookahead while the display permits remote input.
 void OnNoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
 #ifdef SERIAL_DEBUG_RECEIVED
   Serial.print(millis());
@@ -350,6 +360,8 @@ void OnNoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
   }
 }
 
+// Routes a BLE release through the shared scheduler using the same local
+// lookahead as BLE strikes.
 void OnNoteOff(uint8_t channel, uint8_t note, uint8_t velocity) {
 #ifdef SERIAL_DEBUG_RECEIVED
   Serial.print(millis());
@@ -369,6 +381,8 @@ void OnNoteOff(uint8_t channel, uint8_t note, uint8_t velocity) {
   }
 }
 
+// Initializes the display, input transport, and configured PWM boards. Zeros
+// the board outputs before allowing actuator power.
 void setup() {
 #ifdef PIANO_PLAYBACK_TRACE
   Serial.begin(460800);
@@ -493,6 +507,8 @@ void setup() {
   webPlayback::begin();
 #endif
 }
+// Maps a MIDI note to its enabled PCA9635 board and reversed channel order,
+// then writes the duty cycle over I2C.
 void writeNotePwm(uint8_t midiId, uint8_t pwm) {
 #ifdef PCA_CONNECTED
 #ifdef BOARD_ONE
@@ -560,6 +576,7 @@ void PlayFreePlayKey(uint8_t id, bool pressed) {
   }
 }
 
+// Releases active keys and clears their pending PWM steps when playback stops.
 void ReleasePlayback() {
   const uint64_t now = playbackMillis();
   for (Note &note : notes) {
@@ -568,6 +585,8 @@ void ReleasePlayback() {
 }
 #endif
 
+// Services input and runs due PWM steps on the Arduino loop. Also handles timed
+// releases and changes to the actuator power state.
 void loop() {
   // put your main code here, to run repeatedly:
 #ifdef PIANO_WEBSOCKET
