@@ -12,9 +12,9 @@
 #include <algorithm>
 #include <vector>
 #include <iterator>
+#include <ArduinoNvs.h>
 
 #include "Note.h"
-#include "Display.h"
 #include "Settings.h"
 
 Settings mySettings;  //create a settings object
@@ -66,8 +66,6 @@ BLEMIDI_CREATE_INSTANCE("Player Piano", MIDI)
 #endif
 
 std::vector<Note> notes;  //create a vector of type Note object. This stores the STATE OF INDIVIDUAL NOTES
-
-Display LCDisplay(mySettings, notes);  //create a Display object
 
 uint8_t counter = 0;  //initialize a counter that holds the total number of notes that are ON
 uint8_t oldCounter = 0;
@@ -338,7 +336,7 @@ void ScheduleOff(uint8_t id, uint64_t TD) {
   }
 }
 // Routes BLE strikes through the shared scheduler using arrival time plus
-// lookahead while the display permits remote input.
+// lookahead.
 void OnNoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
 #ifdef SERIAL_DEBUG_RECEIVED
   Serial.print(millis());
@@ -349,15 +347,7 @@ void OnNoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
   Serial.print(" with velocity ");
   Serial.println(velocity);
 #endif
-  //when a NoteOn is detected, we want to attempt to schedule it
-  //DO NOT SCHEDULE if canSendBLE is false
-  if (LCDisplay.canSendBLE) {
-    ScheduleOn(note, velocity, playbackMillis() + mySettings.DELAY_TIME);
-  } else {
-#ifdef SERIAL_DEBUG_SCHEDULE
-    Serial.println("canSendBLE is false, CANNOT schedule!");
-#endif
-  }
+  ScheduleOn(note, velocity, playbackMillis() + mySettings.DELAY_TIME);
 }
 
 // Routes a BLE release through the shared scheduler using the same local
@@ -372,16 +362,30 @@ void OnNoteOff(uint8_t channel, uint8_t note, uint8_t velocity) {
   Serial.print(" with velocity ");
   Serial.println(velocity);
 #endif
-  if (LCDisplay.canSendBLE) {
-    ScheduleOff(note, playbackMillis() + mySettings.DELAY_TIME);
-  } else {
-#ifdef SERIAL_DEBUG_SCHEDULE
-    Serial.println("canSendBLE is false, CANNOT schedule!");
-#endif
-  }
+  ScheduleOff(note, playbackMillis() + mySettings.DELAY_TIME);
 }
 
-// Initializes the display, input transport, and configured PWM boards. Zeros
+// Load the per-key fallback limits saved by earlier firmware.
+static void initializeNotes() {
+  ArduinoNvs storage;
+  const bool storageReady = storage.begin("settings");
+  notes.reserve(mySettings.MAX_NOTE_ID - mySettings.MIN_NOTE_ID + 1);
+  for (int note = mySettings.MIN_NOTE_ID; note <= mySettings.MAX_NOTE_ID; ++note) {
+    const String noteIndex = String(note - mySettings.MIN_NOTE_ID);
+    const auto savedMax = storageReady ? storage.getInt("MAX_" + noteIndex) : 0;
+    const auto savedMin = storageReady ? storage.getInt("MIN_" + noteIndex) : 0;
+    const auto maxVelocity = savedMax > 0 && savedMax <= mySettings.MIDI_MAX_VELOCITY
+      ? savedMax : mySettings.MIDI_MAX_VELOCITY;
+    const auto minVelocity = savedMin > 0 && savedMin <= maxVelocity
+      ? savedMin : mySettings.MIDI_MIN_VELOCITY;
+    notes.emplace_back(mySettings, note, maxVelocity, minVelocity);
+  }
+  if (storageReady) storage.close();
+  mySettings.setMinDPWM(mySettings.MIN_PWM);
+  mySettings.setMaxDPWM(mySettings.MAX_PWM);
+}
+
+// Initializes the note state, input transport, and configured PWM boards. Zeros
 // the board outputs before allowing actuator power.
 void setup() {
 #ifdef PIANO_PLAYBACK_TRACE
@@ -490,7 +494,7 @@ void setup() {
   //add more boards
 
 #endif
-  LCDisplay.LCDBegin();  //initialize the Display
+  initializeNotes();
   delay(2000);           //wait for everything to stabilize first
 
 #ifdef PCA_CONNECTED
@@ -625,7 +629,7 @@ void ReleasePlayback() {
 void loop() {
   // put your main code here, to run repeatedly:
 #ifdef PIANO_WEBSOCKET
-  webPlayback::poll(mySettings, LCDisplay.canSendBLE);
+  webPlayback::poll(mySettings);
 #else
   MIDI.read();
 #endif
@@ -681,9 +685,6 @@ void loop() {
 #ifdef PIANO_WEBSOCKET
   webPlayback::finishFrame();
 #endif
-  //display
-  LCDisplay.runProcesses();
-
   //check to see if the solenoid state has changed, and update the state accordingly
   boolean solenoidState = mySettings.getSolenoidState();
   if (mySettings.getSolenoidLastState() != solenoidState) {
