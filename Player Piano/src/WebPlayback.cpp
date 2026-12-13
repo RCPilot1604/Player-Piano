@@ -388,6 +388,11 @@ void networkTask(void *) {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
+  if (!pianoOta::configureWifiAddress()) {
+    Serial.println("Unable to configure the provisioned static IPv4 address.");
+    vTaskDelete(nullptr);
+    return;
+  }
   WiFi.begin(pianoOta::wifiSsid(), pianoOta::wifiPassword());
   const char *host = pianoOta::playbackHost();
   if (host[0]) {

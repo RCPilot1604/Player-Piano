@@ -3,6 +3,7 @@
 namespace pianoOta {
 // Load device configuration while actuator power is held off at startup.
 void loadConfiguration();
+bool configureWifiAddress();
 const char *wifiSsid();
 const char *wifiPassword();
 const char *playbackHost();

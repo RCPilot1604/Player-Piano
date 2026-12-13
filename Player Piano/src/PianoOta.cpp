@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include <algorithm>
 #include <cstring>
 #include <esp_app_desc.h>
@@ -54,12 +55,21 @@ struct Configuration {
   char privateKey[1024];
 };
 
+// Separate from Configuration so existing OTA images can read the original
+// provisioning blob if they are restored by rollback.
+struct StaticAddress {
+  char address[16];
+  char gateway[16];
+  char netmask[16];
+};
+
 struct BootAttempt {
   uint8_t image[digestBytes];
   uint32_t partitionAddress;
 };
 
 Configuration config{};
+StaticAddress staticAddress{};
 MaintenanceGate gate;
 std::atomic<bool> networkReady{false};
 std::atomic<bool> webReady{false};
@@ -387,6 +397,8 @@ void loadConfiguration() {
   Preferences storage;
   if (storage.begin("piano-ota", true)) {
     storage.getBytes("configuration", &config, sizeof(config));
+    if (storage.getBytesLength("static-ipv4") == sizeof(staticAddress))
+      storage.getBytes("static-ipv4", &staticAddress, sizeof(staticAddress));
     storage.getBytes("attempt", &attempt, sizeof(attempt));
     storage.end();
   }
@@ -414,6 +426,23 @@ void loadConfiguration() {
     }
     storage.end();
   }
+#ifdef PIANO_OTA_STATIC_IP
+  constexpr StaticAddress provisionedAddress{
+    PIANO_OTA_STATIC_IP, PIANO_OTA_GATEWAY, PIANO_OTA_NETMASK
+  };
+#else
+  constexpr StaticAddress provisionedAddress{};
+#endif
+  if (memcmp(&staticAddress, &provisionedAddress, sizeof(staticAddress)) != 0) {
+    if (storage.begin("piano-ota") &&
+        storage.putBytes("static-ipv4", &provisionedAddress, sizeof(provisionedAddress)) ==
+          sizeof(provisionedAddress)) {
+      staticAddress = provisionedAddress;
+    } else {
+      Serial.println("Unable to save the provisioned IPv4 settings.");
+    }
+    storage.end();
+  }
 #endif
 
   configured = validConfiguration();
@@ -428,6 +457,16 @@ void loadConfiguration() {
       memcmp(attempt.image, esp_app_get_description()->app_elf_sha256, sizeof(attempt.image)) == 0;
     bootStatus.store(matches ? "confirmed" : "previous image retained");
   }
+}
+
+bool configureWifiAddress() {
+  if (!staticAddress.address[0]) return true;
+  IPAddress address, gateway, netmask;
+  return strnlen(staticAddress.address, sizeof(staticAddress.address)) < sizeof(staticAddress.address) &&
+         strnlen(staticAddress.gateway, sizeof(staticAddress.gateway)) < sizeof(staticAddress.gateway) &&
+         strnlen(staticAddress.netmask, sizeof(staticAddress.netmask)) < sizeof(staticAddress.netmask) &&
+         address.fromString(staticAddress.address) && gateway.fromString(staticAddress.gateway) &&
+         netmask.fromString(staticAddress.netmask) && WiFi.config(address, gateway, netmask, gateway);
 }
 
 const char *wifiSsid() { return configured ? config.ssid : ""; }

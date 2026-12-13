@@ -12,7 +12,22 @@ def openssl(executable, directory, *arguments):
     subprocess.run([executable, *arguments], cwd=directory, check=True)
 
 
-def provision(address, executable, project):
+def static_network(address, gateway, prefix_length):
+    if gateway is None:
+        return ""
+    network = ipaddress.IPv4Network((address, prefix_length), strict=False)
+    if gateway not in network or gateway in (network.network_address, network.broadcast_address, address):
+        raise ValueError("Choose a gateway in the same subnet with a different usable address.")
+    if address in (network.network_address, network.broadcast_address):
+        raise ValueError("Choose a usable IPv4 address for the piano.")
+    return (
+        f'#define PIANO_OTA_STATIC_IP "{address}"\n'
+        f'#define PIANO_OTA_GATEWAY "{gateway}"\n'
+        f'#define PIANO_OTA_NETMASK "{network.netmask}"\n'
+    )
+
+
+def provision(address, executable, project, network_settings):
     include = project / "include"
     header = include / "OtaProvision.h"
     if not (include / "Passwords.h").is_file():
@@ -50,6 +65,7 @@ def provision(address, executable, project):
         output.write(
             '#pragma once\n#include "Passwords.h"\n'
             '#ifndef PIANO_SERVER_PORT\n#define PIANO_SERVER_PORT 1234\n#endif\n'
+            f'{network_settings}'
             f'inline constexpr char PIANO_OTA_TOKEN[] = "{token}";\n'
             f'inline constexpr char PIANO_OTA_CERTIFICATE[] = R"pem({certificate})pem";\n'
             f'inline constexpr char PIANO_OTA_PRIVATE_KEY[] = R"pem({private_key})pem";\n'
@@ -60,12 +76,19 @@ def provision(address, executable, project):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("address", type=ipaddress.IPv4Address, help="Reserved IPv4 address of the ESP32")
+    parser.add_argument("address", type=ipaddress.IPv4Address, help="IPv4 address for the ESP32 certificate")
+    parser.add_argument("--gateway", type=ipaddress.IPv4Address, help="Set a static address using this gateway")
+    parser.add_argument("--prefix-length", type=int, default=24, choices=range(1, 31), metavar="BITS",
+                        help="Static IPv4 subnet prefix length (default: 24)")
     parser.add_argument("--openssl", default=shutil.which("openssl"), help="OpenSSL executable")
     options = parser.parse_args()
     if not options.openssl:
         parser.error("OpenSSL is required. Pass its path with --openssl.")
-    provision(options.address, options.openssl, Path(__file__).resolve().parents[1])
+    try:
+        network_settings = static_network(options.address, options.gateway, options.prefix_length)
+    except ValueError as error:
+        parser.error(str(error))
+    provision(options.address, options.openssl, Path(__file__).resolve().parents[1], network_settings)
 
 
 if __name__ == "__main__":

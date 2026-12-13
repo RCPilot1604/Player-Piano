@@ -4,12 +4,12 @@ The ESP32 serves its firmware update page over HTTPS on port 8443. It uses the i
 
 ## First installation over USB
 
-1. Back up the existing calibration. On the router, reserve the ESP32's IPv4 address. Use the reserved address for the TLS certificate and the update page.
+1. Back up the existing calibration. Choose the ESP32's IPv4 address. It can come from a router reservation or an unused static address outside the DHCP pool. Use the same address for the TLS certificate and the update page.
 2. From the inner `Player Piano` directory, create the ignored `include/Passwords.h`. Set `PIANO_WIFI_SSID`, `PIANO_WIFI_PASSWORD`, and `PIANO_SERVER_HOST` to local values as C++ string macros. `PIANO_SERVER_HOST` is a hostname or IP without a scheme. Set `PIANO_SERVER_PORT` if the Socket.IO port differs from 1234. An empty playback host allows OTA while the playback server is unavailable.
-3. Generate the local certificate and update token. Run the script with the reserved address in place of the example IP. If OpenSSL is outside `PATH`, pass `--openssl` with its executable path.
+3. Generate the local certificate and update token. Use the piano's address and gateway in place of the examples. Omit `--gateway` to keep DHCP, or set `--prefix-length` for a static subnet other than /24. If OpenSSL is outside `PATH`, pass `--openssl` with its executable path.
 
    ```powershell
-   python tools/provision_ota.py 192.0.2.10
+   python tools/provision_ota.py 192.0.2.10 --gateway 192.0.2.1
    pio run -e esp32doit-devkit-v1-websocket-provision -t upload --upload-port COM5
    pio device monitor -e esp32doit-devkit-v1-websocket-provision
    ```
@@ -22,7 +22,7 @@ The ESP32 serves its firmware update page over HTTPS on port 8443. It uses the i
 
 1. In the firmware directory, run `pio run -e esp32doit-devkit-v1-websocket`.
 2. Stop song playback and any browser calibration run, and release free-play keys.
-3. Open `https://<reserved-esp32-ip>:8443/`, select `.pio/build/esp32doit-devkit-v1-websocket/firmware.bin`, enter the update token, and confirm installation.
+3. Open `https://<ESP32-IP>:8443/`, select `.pio/build/esp32doit-devkit-v1-websocket/firmware.bin`, enter the update token, and confirm installation.
 4. Wait for **Update confirmed**. The page shows the running image fingerprint after reboot. **Previous image retained** means the previous application is running following an interrupted activation or rollback.
 
 The page sends the application image and its SHA-256 over HTTPS. For an authorized scripted upload, send the image as the raw body of `POST /firmware`, with `X-Piano-Token` and the lowercase hex `X-Piano-SHA256` headers. A `202` response reports the expected image fingerprint. Poll `GET /status` after reconnecting and compare the fingerprint and `confirmed` result. The OTA upload target accepts images built with the Player Piano OTA application marker.
