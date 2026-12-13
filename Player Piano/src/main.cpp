@@ -1,11 +1,7 @@
 #include <Arduino.h>
 
-#ifdef PIANO_WEBSOCKET
+#include "PianoOta.h"
 #include "WebPlayback.h"
-#else
-#include <BLEMIDI_Transport.h>
-#include <hardware/BLEMIDI_ESP32_NimBLE.h>
-#endif
 
 #include "PlaybackClock.h"
 
@@ -19,9 +15,6 @@
 
 Settings mySettings;  //create a settings object
 
-#ifndef PIANO_WEBSOCKET
-#define SERIAL_DEBUG_RECEIVED
-#endif
 //#define SERIAL_DEBUG_SCHEDULE
 // #define SERIAL_DEBUG_COMMAND
 // #define SERIAL_DEBUG_NOTECOUNTER
@@ -35,10 +28,9 @@ Settings mySettings;  //create a settings object
 
 #define PCA_CONNECTED  //uncomment for code uploaded to final PCB
 
-#define LED_BUILTIN 2
-
 #include <Wire.h>
 #include <PCA9635.h>
+#include <driver/gpio.h>
 
 #ifdef PCA_CONNECTED
   #ifdef BOARD_ONE  
@@ -61,9 +53,6 @@ Settings mySettings;  //create a settings object
   #endif
 #endif
 
-#ifndef PIANO_WEBSOCKET
-BLEMIDI_CREATE_INSTANCE("Player Piano", MIDI)
-#endif
 
 std::vector<Note> notes;  //create a vector of type Note object. This stores the STATE OF INDIVIDUAL NOTES
 
@@ -73,15 +62,6 @@ uint8_t counter = 0;  //initialize a counter that holds the total number of note
 uint8_t oldCounter = 0;
 unsigned long commandTimer = 0;
 
-// Lights the connection LED when the BLE MIDI transport is connected.
-void OnConnected() {
-  digitalWrite(LED_BUILTIN, HIGH);
-}
-
-// Clears the connection LED when the BLE MIDI peer disconnects.
-void OnDisconnected() {
-  digitalWrite(LED_BUILTIN, LOW);
-}
 // Schedules a strike at TD (local milliseconds). Compare the current key state
 // with the queued state to decide whether to keep a normal stroke, revise a
 // pending stroke, or fit a short bounceback into the available time.
@@ -337,61 +317,61 @@ void ScheduleOff(uint8_t id, uint64_t TD) {
 #endif
   }
 }
-// Routes BLE strikes through the shared scheduler using arrival time plus
-// lookahead while the display permits remote input.
-void OnNoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
-#ifdef SERIAL_DEBUG_RECEIVED
-  Serial.print(millis());
-  Serial.print(" - Received ON: Note ");
-  Serial.print(note);
-  Serial.print(" on Channel ");
-  Serial.print(channel);
-  Serial.print(" with velocity ");
-  Serial.println(velocity);
-#endif
-  //when a NoteOn is detected, we want to attempt to schedule it
-  //DO NOT SCHEDULE if canSendBLE is false
-  if (LCDisplay.canSendBLE) {
-    ScheduleOn(note, velocity, playbackMillis() + mySettings.DELAY_TIME);
-  } else {
-#ifdef SERIAL_DEBUG_SCHEDULE
-    Serial.println("canSendBLE is false, CANNOT schedule!");
-#endif
+#ifdef PCA_CONNECTED
+static bool initializeBoard(PCA9635 &board) {
+  if (board.configure(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE) != PCA963X_OK) return false;
+  constexpr uint8_t allChannelsPwm = 0b10101010;
+  for (uint8_t reg = 0; reg < 4; ++reg) {
+    if (board.writeLedOut(reg, allChannelsPwm) != PCA963X_OK) return false;
   }
+  return true;
+}
+#endif
+
+// Core 1 owns PWM writes and actuator power.
+static bool zeroActuators() {
+#ifdef PCA_CONNECTED
+  uint8_t zero[16]{};
+  bool ok = true;
+  #ifdef BOARD_ONE
+    ok = (board_one.writeN(0, zero, sizeof(zero)) == PCA963X_OK) && ok;
+  #endif
+  #ifdef BOARD_TWO
+    ok = (board_two.writeN(0, zero, sizeof(zero)) == PCA963X_OK) && ok;
+  #endif
+  #ifdef BOARD_THREE
+    ok = (board_three.writeN(0, zero, sizeof(zero)) == PCA963X_OK) && ok;
+  #endif
+  #ifdef BOARD_FOUR
+    ok = (board_four.writeN(0, zero, sizeof(zero)) == PCA963X_OK) && ok;
+  #endif
+  #ifdef BOARD_FIVE
+    ok = (board_five.writeN(0, zero, sizeof(zero)) == PCA963X_OK) && ok;
+  #endif
+  #ifdef BOARD_SIX
+    ok = (board_six.writeN(0, zero, sizeof(zero)) == PCA963X_OK) && ok;
+  #endif
+  return ok;
+#else
+  return false;
+#endif
 }
 
-// Routes a BLE release through the shared scheduler using the same local
-// lookahead as BLE strikes.
-void OnNoteOff(uint8_t channel, uint8_t note, uint8_t velocity) {
-#ifdef SERIAL_DEBUG_RECEIVED
-  Serial.print(millis());
-  Serial.print(" - Received OFF: Note ");
-  Serial.print(note);
-  Serial.print(" on Channel ");
-  Serial.print(channel);
-  Serial.print(" with velocity ");
-  Serial.println(velocity);
-#endif
-  if (LCDisplay.canSendBLE) {
-    ScheduleOff(note, playbackMillis() + mySettings.DELAY_TIME);
-  } else {
-#ifdef SERIAL_DEBUG_SCHEDULE
-    Serial.println("canSendBLE is false, CANNOT schedule!");
-#endif
-  }
-}
+static bool actuatorsInitialized = false;
 
 // Initializes the display, input transport, and configured PWM boards. Zeros
 // the board outputs before allowing actuator power.
 void setup() {
+  // Set the output latch low before enabling the actuator supply pin.
+  gpio_set_level(static_cast<gpio_num_t>(mySettings.SOLENOID_ON_PIN), 0);
+  pinMode(mySettings.SOLENOID_ON_PIN, OUTPUT);
 #ifdef PIANO_PLAYBACK_TRACE
   Serial.begin(460800);
 #else
   Serial.begin(115200);
 #endif
   Serial.println("Ready");
-  //Setup I2C
-  Wire.begin(21,22);
+  Wire.begin(21, 22);
   
   //update other misc variables:
   pinMode(LED_BUILTIN, OUTPUT);
@@ -405,85 +385,30 @@ void setup() {
   ESP_REG(0x3FF49028) = (uint32_t)0x2E00;
   digitalWrite(mySettings.SOLENOID_ON_PIN, LOW);
 
-#ifndef PIANO_WEBSOCKET
-  MIDI.begin(MIDI_CHANNEL_OMNI);
-
-  BLEMIDI.setHandleConnected(OnConnected);
-  BLEMIDI.setHandleDisconnected(OnDisconnected);
-  MIDI.setHandleNoteOn(OnNoteOn);
-  MIDI.setHandleNoteOff(OnNoteOff);
-#endif
+  pianoOta::loadConfiguration();
 
 #ifdef PCA_CONNECTED
+  bool driverModesReady = true;
   #ifdef BOARD_ONE
-    board_one.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
-    board_one.setLedDriverModeAll(PCA963X_LEDPWM);
+    driverModesReady = initializeBoard(board_one) && driverModesReady;
   #endif
   #ifdef BOARD_TWO
-    board_two.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
-    board_two.setLedDriverModeAll(PCA963X_LEDPWM);
+    driverModesReady = initializeBoard(board_two) && driverModesReady;
   #endif
   #ifdef BOARD_THREE
-    board_three.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
-    board_three.setLedDriverModeAll(PCA963X_LEDPWM);
+    driverModesReady = initializeBoard(board_three) && driverModesReady;
   #endif
   #ifdef BOARD_FOUR
-    board_four.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
-    board_four.setLedDriverModeAll(PCA963X_LEDPWM);
+    driverModesReady = initializeBoard(board_four) && driverModesReady;
   #endif
   #ifdef BOARD_FIVE
-    board_five.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
-    board_five.setLedDriverModeAll(PCA963X_LEDPWM);
+    driverModesReady = initializeBoard(board_five) && driverModesReady;
   #endif
   #ifdef BOARD_SIX
-    board_six.begin(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE);
-    board_six.setLedDriverModeAll(PCA963X_LEDPWM);
+    driverModesReady = initializeBoard(board_six) && driverModesReady;
   #endif
-  //add more boards
   delay(100);
-  boolean allBoardsConnected = 
-  #ifdef BOARD_ONE 
-    board_one.isConnected() &&
-  #endif
-  #ifdef BOARD_TWO
-   board_two.isConnected() && 
-  #endif 
-  #ifdef BOARD_THREE
-    board_three.isConnected() &&
-  #endif
-  #ifdef BOARD_FOUR
-   board_four.isConnected() && 
-  #endif
-  #ifdef BOARD_FIVE
-  board_five.isConnected() &&
-  #endif
-  #ifdef BOARD_SIX
-   board_six.isConnected() &&
-  #endif
-  true;
-  //set all the channels to 0 first
-  for (uint8_t channel = 0; channel < 16; channel++) {
-    #ifdef BOARD_ONE
-      board_one.write1(channel, 0);
-    #endif
-    #ifdef BOARD_TWO
-      board_two.write1(channel, 0);
-    #endif
-    #ifdef BOARD_THREE
-      board_three.write1(channel, 0);
-    #endif
-    #ifdef BOARD_FOUR
-      board_four.write1(channel, 0);
-    #endif
-    #ifdef BOARD_FIVE
-      board_five.write1(channel, 0);
-    #endif
-    #ifdef BOARD_SIX
-      board_six.write1(channel, 0);
-    #endif
-    
-    delay(100);
-  }
+  actuatorsInitialized = zeroActuators() && driverModesReady;
 #ifdef SERIAL_DEBUG_PCA
   Serial.println("Done setting up PCA9635");
 #endif
@@ -495,17 +420,15 @@ void setup() {
 
 #ifdef PCA_CONNECTED
   //now that we have set all the solenoids to low, we check if all of the boards are connected and set to low
-  mySettings.setSolenoidState(allBoardsConnected);
+  mySettings.setSolenoidState(actuatorsInitialized);
 #ifdef SERIAL_DEBUG_PCA
   Serial.print("All PCA boards connected state is: ");
-  Serial.println(allBoardsConnected ? "TRUE" : "FALSE");
+  Serial.println(actuatorsInitialized ? "TRUE" : "FALSE");
   Serial.print("setting solenoid to: ");
-  Serial.println(allBoardsConnected ? "ON" : "OFF");
+  Serial.println(actuatorsInitialized ? "ON" : "OFF");
 #endif
 #endif
-#ifdef PIANO_WEBSOCKET
   webPlayback::begin();
-#endif
 }
 // Maps a MIDI note to its enabled PCA9635 board and reversed channel order,
 // then writes the duty cycle over I2C.
@@ -550,7 +473,6 @@ void writeNotePwm(uint8_t midiId, uint8_t pwm) {
 #endif
 }
 
-#ifdef PIANO_WEBSOCKET
 bool calibrationKeyEnabled(uint8_t id) {
 #ifdef PCA_CONNECTED
 #ifdef BOARD_ONE
@@ -618,17 +540,36 @@ void ReleasePlayback() {
     releaseNote(note, now);
   }
 }
-#endif
+
+static bool maintenanceIdle() {
+  return LCDisplay.canSendBLE && webPlayback::actuatorsIdle() && calibrationKeysIdle();
+}
+
+static bool prepareMaintenance() {
+  digitalWrite(mySettings.SOLENOID_ON_PIN, LOW);
+  mySettings.setSolenoidState(false);
+  mySettings.setSolenoidLastState(false);
+  webPlayback::discardCommands();
+  ReleasePlayback();
+  return zeroActuators();
+}
+
+static bool recoverMaintenance() {
+  webPlayback::discardCommands();
+  const bool ready = zeroActuators();
+  mySettings.setSolenoidState(ready);
+  return ready;
+}
 
 // Services input and runs due PWM steps on the Arduino loop. Also handles timed
 // releases and changes to the actuator power state.
 void loop() {
-  // put your main code here, to run repeatedly:
-#ifdef PIANO_WEBSOCKET
+  if (pianoOta::poll(maintenanceIdle, prepareMaintenance, recoverMaintenance, actuatorsInitialized)) {
+    webPlayback::discardCommands();
+    delay(1);
+    return;
+  }
   webPlayback::poll(mySettings, LCDisplay.canSendBLE);
-#else
-  MIDI.read();
-#endif
   counter = 0;                                              //reset the counter
   const uint64_t now = playbackMillis();
   for (auto it = notes.begin(); it != notes.end(); it++) {  //iterate through the vector of notes
@@ -661,9 +602,7 @@ void loop() {
         continue;
       }
       const uint8_t pwm = command->getPwm();
-#ifdef PIANO_WEBSOCKET
       webPlayback::recordOutput(midiId, pwm, command->getRunAt());
-#endif
       writeNotePwm(midiId, pwm);
       it->setNoteState(pwm > mySettings.MIN_PWM);
       command = noteCommands.erase(command);
@@ -678,9 +617,7 @@ void loop() {
   }
 #endif
 
-#ifdef PIANO_WEBSOCKET
   webPlayback::finishFrame();
-#endif
   //display
   LCDisplay.runProcesses();
 

@@ -7,26 +7,11 @@
 #include <bitset>
 #include <cstring>
 
+#include "PianoOta.h"
 #include "PlaybackBuffer.h"
 #include "Note.h"
 #include "Settings.h"
 #include "WebPlayback.h"
-
-#if __has_include("Passwords.h")
-#include "Passwords.h"
-#endif
-#ifndef PIANO_WIFI_SSID
-#define PIANO_WIFI_SSID ""
-#endif
-#ifndef PIANO_WIFI_PASSWORD
-#define PIANO_WIFI_PASSWORD ""
-#endif
-#ifndef PIANO_SERVER_HOST
-#define PIANO_SERVER_HOST ""
-#endif
-#ifndef PIANO_SERVER_PORT
-#define PIANO_SERVER_PORT 1234
-#endif
 
 void ScheduleOn(uint8_t note, uint8_t velocity, uint64_t deadlineMs);
 void ScheduleOff(uint8_t note, uint64_t deadlineMs);
@@ -351,7 +336,7 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   } else {
     return;
   }
-  if (xQueueSend(commands, &command, 0) != pdTRUE) overflowed.store(true);
+  if (!pianoOta::blocksInput() && xQueueSend(commands, &command, 0) != pdTRUE) overflowed.store(true);
 }
 
 void sendCalibrationNotice(const CalibrationNotice &notice) {
@@ -403,16 +388,36 @@ void networkTask(void *) {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(PIANO_WIFI_SSID, PIANO_WIFI_PASSWORD);
-  socket.begin(PIANO_SERVER_HOST, PIANO_SERVER_PORT, "/socket.io/?EIO=4");
-  socket.onEvent(socketEvent);
+  WiFi.begin(pianoOta::wifiSsid(), pianoOta::wifiPassword());
+  const char *host = pianoOta::playbackHost();
+  if (host[0]) {
+    socket.begin(host, pianoOta::playbackPort(),
+                 "/socket.io/?EIO=4");
+    socket.onEvent(socketEvent);
+  }
   bool wifiWasConnected = false;
+  bool playbackSuspended = false;
   for (;;) {
     if (WiFi.status() == WL_CONNECTED) {
       if (!wifiWasConnected) {
         Serial.print("Piano Wi-Fi connected at ");
         Serial.println(WiFi.localIP());
         wifiWasConnected = true;
+        pianoOta::networkConnected(true);
+      }
+      if (!host[0] || pianoOta::blocksInput()) {
+        if (transportConnected) {
+          socket.disconnect();
+          resetTransport();
+          playbackSuspended = true;
+        }
+        vTaskDelay(1);
+        continue;
+      }
+      if (playbackSuspended) {
+        socket.begin(host, pianoOta::playbackPort(),
+                     "/socket.io/?EIO=4");
+        playbackSuspended = false;
       }
 #ifdef PIANO_PLAYBACK_TRACE
       const int64_t loopStarted = esp_timer_get_time();
@@ -460,6 +465,7 @@ void networkTask(void *) {
       while (welcomed && xQueueReceive(calibrationNotices, &calibration, 0) == pdTRUE)
         sendCalibrationNotice(calibration);
     } else {
+      if (wifiWasConnected) pianoOta::networkConnected(false);
       wifiWasConnected = false;
       if (transportConnected) {
         socket.disconnect();
@@ -600,8 +606,8 @@ void stop(int64_t now, const char *reason = nullptr, bool lost = false) {
 // Creates the transfer queues and starts the dedicated network task when Wi-Fi
 // playback is configured.
 bool begin() {
-  if (!PIANO_WIFI_SSID[0] || !PIANO_SERVER_HOST[0]) {
-    Serial.println("WebSocket disabled. Set PIANO_WIFI_SSID and PIANO_SERVER_HOST in Passwords.h.");
+  if (!pianoOta::wifiSsid()[0]) {
+    Serial.println("Wi-Fi disabled. Install the USB provisioning build to configure it.");
     return false;
   }
   commands = xQueueCreate(40, sizeof(Command));
@@ -627,6 +633,17 @@ bool begin() {
   notices = nullptr;
   Serial.println("Unable to start the WebSocket task.");
   return false;
+}
+
+// These are called only by the actuator loop.
+bool actuatorsIdle() {
+  return buffer.state == State::Idle && freePlayKeys.none() && probePhase < 0 &&
+         (!commands || uxQueueMessagesWaiting(commands) == 0);
+}
+
+void discardCommands() {
+  if (commands) xQueueReset(commands);
+  if (profiles) xQueueReset(profiles);
 }
 
 // Drains queued song, free-play, and calibration commands on the actuator
