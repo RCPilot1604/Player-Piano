@@ -392,10 +392,18 @@ void loadConfiguration() {
   }
 
 #ifdef PIANO_OTA_PROVISION
-  static constexpr Configuration provisioned{
-    PIANO_WIFI_SSID, PIANO_WIFI_PASSWORD, PIANO_SERVER_HOST, PIANO_SERVER_PORT,
-    PIANO_OTA_TOKEN, PIANO_OTA_CERTIFICATE, PIANO_OTA_PRIVATE_KEY
-  };
+  static constexpr Configuration provisioned = [] {
+    Configuration settings{
+      PIANO_WIFI_SSID, PIANO_WIFI_PASSWORD, PIANO_SERVER_HOST, PIANO_SERVER_PORT, {}, {}, {}
+    };
+    static_assert(sizeof(PIANO_OTA_TOKEN) == sizeof(settings.token));
+    static_assert(sizeof(PIANO_OTA_CERTIFICATE) <= sizeof(settings.certificate));
+    static_assert(sizeof(PIANO_OTA_PRIVATE_KEY) <= sizeof(settings.privateKey));
+    std::copy_n(PIANO_OTA_TOKEN, sizeof(PIANO_OTA_TOKEN), settings.token);
+    std::copy_n(PIANO_OTA_CERTIFICATE, sizeof(PIANO_OTA_CERTIFICATE), settings.certificate);
+    std::copy_n(PIANO_OTA_PRIVATE_KEY, sizeof(PIANO_OTA_PRIVATE_KEY), settings.privateKey);
+    return settings;
+  }();
   if (memcmp(&config, &provisioned, sizeof(config)) != 0) {
     if (!storage.begin("piano-ota") ||
         storage.putBytes("configuration", &provisioned, sizeof(provisioned)) != sizeof(provisioned)) {
