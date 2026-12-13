@@ -8,9 +8,9 @@
 #include <algorithm>
 #include <vector>
 #include <iterator>
+#include <ArduinoNvs.h>
 
 #include "Note.h"
-#include "Display.h"
 #include "Settings.h"
 
 Settings mySettings;  //create a settings object
@@ -55,8 +55,6 @@ Settings mySettings;  //create a settings object
 
 
 std::vector<Note> notes;  //create a vector of type Note object. This stores the STATE OF INDIVIDUAL NOTES
-
-Display LCDisplay(mySettings, notes);  //create a Display object
 
 uint8_t counter = 0;  //initialize a counter that holds the total number of notes that are ON
 uint8_t oldCounter = 0;
@@ -359,7 +357,27 @@ static bool zeroActuators() {
 
 static bool actuatorsInitialized = false;
 
-// Initializes the display, input transport, and configured PWM boards. Zeros
+// Load the per-key fallback limits saved by earlier firmware.
+static void initializeNotes() {
+  ArduinoNvs storage;
+  const bool storageReady = storage.begin("settings");
+  notes.reserve(mySettings.MAX_NOTE_ID - mySettings.MIN_NOTE_ID + 1);
+  for (int note = mySettings.MIN_NOTE_ID; note <= mySettings.MAX_NOTE_ID; ++note) {
+    const String noteIndex = String(note - mySettings.MIN_NOTE_ID);
+    const auto savedMax = storageReady ? storage.getInt("MAX_" + noteIndex) : 0;
+    const auto savedMin = storageReady ? storage.getInt("MIN_" + noteIndex) : 0;
+    const auto maxVelocity = savedMax > 0 && savedMax <= mySettings.MIDI_MAX_VELOCITY
+      ? savedMax : mySettings.MIDI_MAX_VELOCITY;
+    const auto minVelocity = savedMin > 0 && savedMin <= maxVelocity
+      ? savedMin : mySettings.MIDI_MIN_VELOCITY;
+    notes.emplace_back(mySettings, note, maxVelocity, minVelocity);
+  }
+  if (storageReady) storage.close();
+  mySettings.setMinDPWM(mySettings.MIN_PWM);
+  mySettings.setMaxDPWM(mySettings.MAX_PWM);
+}
+
+// Initializes the note state, input transport, and configured PWM boards. Zeros
 // the board outputs before allowing actuator power.
 void setup() {
   // Set the output latch low before enabling the actuator supply pin.
@@ -415,7 +433,7 @@ void setup() {
   //add more boards
 
 #endif
-  LCDisplay.LCDBegin();  //initialize the Display
+  initializeNotes();
   delay(2000);           //wait for everything to stabilize first
 
 #ifdef PCA_CONNECTED
@@ -542,7 +560,7 @@ void ReleasePlayback() {
 }
 
 static bool maintenanceIdle() {
-  return LCDisplay.canSendBLE && webPlayback::actuatorsIdle() && calibrationKeysIdle();
+  return webPlayback::actuatorsIdle() && calibrationKeysIdle();
 }
 
 static bool prepareMaintenance() {
@@ -569,7 +587,7 @@ void loop() {
     delay(1);
     return;
   }
-  webPlayback::poll(mySettings, LCDisplay.canSendBLE);
+  webPlayback::poll(mySettings);
   counter = 0;                                              //reset the counter
   const uint64_t now = playbackMillis();
   for (auto it = notes.begin(); it != notes.end(); it++) {  //iterate through the vector of notes
@@ -618,9 +636,6 @@ void loop() {
 #endif
 
   webPlayback::finishFrame();
-  //display
-  LCDisplay.runProcesses();
-
   //check to see if the solenoid state has changed, and update the state accordingly
   boolean solenoidState = mySettings.getSolenoidState();
   if (mySettings.getSolenoidLastState() != solenoidState) {

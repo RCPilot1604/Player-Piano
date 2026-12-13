@@ -2,7 +2,7 @@
 
 Branch `codex/add-OTA`
 
-The ESP32 receives scheduled MIDI events over Socket.IO. The LCD and rotary encoder provide local tuning and test controls.
+The ESP32 receives scheduled MIDI events over Socket.IO. The browser provides tuning and test controls, and the firmware loads existing per-key velocity limits from NVS.
 
 ## Playback flow
 
@@ -14,23 +14,22 @@ The ESP32 receives scheduled MIDI events over Socket.IO. The LCD and rotary enco
 
 | Module | Responsibility |
 | --- | --- |
-| [`src/main.cpp`](../Player%20Piano/src/main.cpp) | Owns startup, the scheduling loop, I²C output, and power-enable GPIO. The actuator interlock checks local input before acquiring maintenance and holds GPIO 25 low during OTA. |
+| [`src/main.cpp`](../Player%20Piano/src/main.cpp) | Owns startup, the scheduling loop, I²C output, and power-enable GPIO. The actuator interlock checks playback and calibration activity before acquiring maintenance and holds GPIO 25 low during OTA. |
 | `WebPlayback` | Uses Socket.IO and ArduinoJson on a separate FreeRTOS task. A bounded command queue feeds the playback loop, which owns the session and PWM state. |
 | [`Note`](../Player%20Piano/src/Note.cpp) | Holds the MIDI ID, per-key velocity limits, current and scheduled state, and a command vector. Maps incoming velocity through per-key bounds and the global volume scaler to PWM. Expands a strike into surge, velocity and hold phases, and a bounceback into a shorter sequence that ends in a release. |
 | [`Commands`](../Player%20Piano/src/Commands.cpp) | Stores the PWM value and execution time of one actuator step. |
 | [`Settings`](../Player%20Piano/include/Settings.h) | Holds the MIDI range, board address ranges, timing, PWM limits, runtime volume and PWM calibration, and solenoid enable state. The scheduling lookahead is 200 ms and the configured bounceback waveform is 30 ms. |
-| [`Display`](../Player%20Piano/src/Display.cpp) | Handles the 16×2 I²C LCD, encoder, and buttons. Provides volume, per-note velocity and PWM controls, and normal or bounceback test strikes. Initializes the note vector and calibration through ArduinoNvs and controls when incoming events may be scheduled. |
 | [`platformio.ini`](../Player%20Piano/platformio.ini) | Configures the Arduino ESP32 toolchain and branch-specific libraries and upload settings. Public firmware headers are in [`include/`](../Player%20Piano/include/). |
 
 ## Free play
 
-Free play is available on the WebSocket build and uses the same calibrated strike waveform as song playback. The server sends the global volume with each press. The firmware accepts free-play commands only while its song buffer is idle, actuator power is enabled, and the LCD permits remote playing. Release clears that key's pending waveform and turns its output off. Song preparation, local calibration, transport loss, queue overflow and a 1.5 s heartbeat timeout clear held free-play keys. The existing per-note timeout also limits sustained output.
+Free play is available on the WebSocket build and uses the same strike waveform as song playback. The server sends the global volume with each press. The firmware accepts free-play commands while its song buffer is idle, actuator power is enabled, and no calibration probe is active. Release clears that key's pending waveform and turns its output off. Song preparation, loss of actuator power or transport, queue overflow, and a 1.5 s heartbeat timeout clear held free-play keys. The existing per-note timeout also limits sustained output.
 
 ## Browser acoustic calibration
 
 The WebSocket firmware advertises acoustic calibration capability during registration. The server may include a per-key acoustic profile in playback preparation. Manual bounds and a nine-point inverse loudness curve affect velocity mapping only during that WebSocket playback session. A mismatched PWM range bypasses the curve. The timing buffer and note scheduler retain their original responsibilities.
 
-Calibration probes run only while song playback and free play are idle, actuator power is enabled, and the LCD permits remote playback. Free-play commands are ignored during a probe. Preparing a song ends any active probe and releases held free-play keys. Probes address only enabled board channels, use existing waveform limits, force release on completion, cancellation or transport loss, and enforce a cooldown between strikes. Normal probes exercise the STARTUP, VELOCITY and HOLD phases. Optional perturbations reduce one phase input at a time. Bounceback probes issue individual strikes or short pairs using the existing bounceback phase settings, and report the actual interval so the microphone can assess retriggering. The bench must confirm the relation between these observations and physical movement before changing scheduler timings.
+Calibration probes run only while song playback and free play are idle and actuator power is enabled. Free-play commands are ignored during a probe. Preparing a song ends any active probe and releases held free-play keys. Probes address only enabled board channels, use existing waveform limits, force release on completion, cancellation or transport loss, and enforce a cooldown between strikes. Normal probes exercise the STARTUP, VELOCITY and HOLD phases. Optional perturbations reduce one phase input at a time. Bounceback probes issue individual strikes or short pairs using the existing bounceback phase settings, and report the actual interval so the microphone can assess retriggering. The bench must confirm the relation between these observations and physical movement before changing scheduler timings.
 
 ## Hardware and test assets
 
@@ -44,6 +43,6 @@ The WebSocket build uses device protocol v1. The trace build adds batch, schedul
 
 The USB-only provisioning environment seeds Wi-Fi settings, an HTTPS certificate and key, and an update token in the `piano-ota` NVS namespace. Release builds read that configuration at boot. The existing calibration stays in `settings`.
 
-The HTTPS listener on core 0 serves port 8443. It checks the update token, image family, size, and SHA-256. The core 1 actuator loop grants access to the inactive OTA partition only after the scheduler, free-play keys, calibration probe and local controls are idle, GPIO 25 is low, and all enabled PWM channels have acknowledged zero. The Socket.IO task suspends the transport during maintenance and reconnects when playback is available.
+The HTTPS listener on core 0 serves port 8443. It checks the update token, image family, size, and SHA-256. The core 1 actuator loop grants access to the inactive OTA partition only after the scheduler, free-play keys, calibration probe, and note queues are idle, GPIO 25 is low, and all enabled PWM channels have acknowledged zero. The Socket.IO task suspends the transport during maintenance and reconnects when playback is available.
 
 A boot awaiting verification keeps actuator power low until the expected application fingerprint, Wi-Fi, HTTPS listener, and PWM initialization pass. A failed boot requests rollback. See [Direct-IP firmware updates](../OTA.md) for provisioning and verification.

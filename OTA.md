@@ -21,7 +21,7 @@ The ESP32 serves its firmware update page over HTTPS on port 8443. It uses the i
 ## Upload an application image
 
 1. In the firmware directory, run `pio run -e esp32doit-devkit-v1-websocket`.
-2. Stop song playback and any browser calibration run, release free-play keys, and exit the LCD's local calibration or test menu if fitted.
+2. Stop song playback and any browser calibration run, and release free-play keys.
 3. Open `https://<reserved-esp32-ip>:8443/`, select `.pio/build/esp32doit-devkit-v1-websocket/firmware.bin`, enter the update token, and confirm installation.
 4. Wait for **Update confirmed**. The page shows the running image fingerprint after reboot. **Previous image retained** means the previous application is running following an interrupted activation or rollback.
 
@@ -30,6 +30,6 @@ The page sends the application image and its SHA-256 over HTTPS. For an authoriz
 ## Bench verification
 
 - Decode the installed partition table and confirm both app slots and rollback support. Measure GPIO 25 and the actuator supply through a successful update, reboot, and forced rollback. Start with the actuator supply disconnected.
-- Try starting OTA during song playback, held free-play notes, an audition, and an LCD test. Confirm rejection and regular playback afterward.
+- Try starting OTA during song playback, held free-play notes, an audition, and an active calibration probe. Confirm rejection and regular playback afterward.
 - Try an incorrect token, a wrong image, a modified digest, and a disconnected upload. Verify that the current image still boots and the actuator interlock releases only after the PWM checks pass.
 - Interrupt power during an upload. Force a first-boot failure by temporarily withholding the Wi-Fi connection. Verify rollback and calibration retention. Measure TLS heap and task stack headroom on the installed controller.

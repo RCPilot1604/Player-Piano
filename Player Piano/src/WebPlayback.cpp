@@ -550,7 +550,7 @@ void calibrationCommand(const Command &command, Settings &settings, bool ready, 
       reply.maxVelocity = note.getMaxVel();
     }
   } else if (!ready || probePhase >= 0 || now < nextProbeAt || !calibrationKeysIdle()) {
-    reply.error = "Piano must be powered, idle, and out of local calibration mode";
+    reply.error = "Piano must be powered and idle";
   } else if (!calibrationKeyEnabled(command.a) || command.volume > 127 ||
              (command.type == CommandType::Probe && command.b > 6) ||
              (command.type == CommandType::BounceProbe && command.b != 0 &&
@@ -648,7 +648,7 @@ void discardCommands() {
 
 // Drains queued song, free-play, and calibration commands on the actuator
 // loop and translates upcoming score events into local scheduler deadlines.
-void poll(Settings &settings, bool canPlay) {
+void poll(Settings &settings) {
   if (!commands) return;
   int64_t now = esp_timer_get_time();
   if (disconnected.exchange(false)) {
@@ -660,11 +660,10 @@ void poll(Settings &settings, bool canPlay) {
     finishProbe("Calibration queue overflow");
     stop(now, "Piano inbound queue overflow or invalid packet");
   }
-  if (!canPlay) stop(now, "Piano is in local calibration mode");
-  const bool canFreePlay = canPlay && settings.getSolenoidState();
+  const bool canFreePlay = settings.getSolenoidState();
   if (!canFreePlay || now - lastFreePlayHeartbeat >= heartbeatTimeoutUs) releaseFreePlay();
   if (buffer.state == State::Idle) settings.acousticProfile = nullptr;
-  const bool ready = canPlay && settings.getSolenoidState() && settings.getSolenoidLastState();
+  const bool ready = canFreePlay && settings.getSolenoidLastState();
   pollProbe(now, ready);
 
   Command command;
@@ -703,7 +702,6 @@ void poll(Settings &settings, bool canPlay) {
         settings.setVolumeScaler(command.volume);
         muted = command.volume == 0;
         lastHeartbeat = now;
-        if (!canPlay) stop(now, "Piano is in local calibration mode");
       }
     } else if (command.id == buffer.sessionId && buffer.state != State::Idle) {
       lastHeartbeat = now;
