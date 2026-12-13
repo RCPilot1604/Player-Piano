@@ -6,6 +6,8 @@ class Settings;
 
 namespace webPlayback {
 bool begin();
+bool actuatorsIdle();
+void discardCommands();
 void poll(Settings &settings);
 void finishFrame();
 #ifdef PIANO_PLAYBACK_TRACE

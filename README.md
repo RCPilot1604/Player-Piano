@@ -10,40 +10,30 @@ Install PlatformIO and run commands from the inner [`Player Piano/`](Player%20Pi
 
 | Environment | Input and diagnostics |
 | --- | --- |
-| `esp32doit-devkit-v1` | BLE-MIDI, backed by a pinned Arduino-BLE-MIDI fork and NimBLE-Arduino. Connect to the advertised **Player Piano** MIDI device from a BLE-MIDI host. Serial monitor at 115200 baud. |
-| `esp32doit-devkit-v1-websocket` | Wi-Fi client for the companion server’s Socket.IO device protocol v1. Serial monitor at 115200 baud. |
-| `esp32doit-devkit-v1-websocket-trace` | Wi-Fi build with batch, scheduler, and PWM trace markers. Serial monitor at 460800 baud. |
+| `esp32doit-devkit-v1-websocket` | Normal release image. Serial monitor at 115200 baud. |
+| `esp32doit-devkit-v1-websocket-trace` | Batch, scheduler, and PWM trace markers. Serial monitor at 460800 baud. |
+| `esp32doit-devkit-v1-websocket-provision` | USB-only build that writes local network and HTTPS settings to NVS. |
 
 ```sh
 cd "Player Piano"
-pio run -e esp32doit-devkit-v1 -e esp32doit-devkit-v1-websocket -e esp32doit-devkit-v1-websocket-trace
-pio run -e esp32doit-devkit-v1 -t upload
-pio device monitor -e esp32doit-devkit-v1
+pio run -e esp32doit-devkit-v1-websocket -e esp32doit-devkit-v1-websocket-trace
 ```
 
-Use the same environment for build, upload, and serial monitoring. For Wi-Fi, create the ignored `include/Passwords.h` with values for your network and backend. The host is a LAN hostname or IP address without a scheme. Use the backend’s Socket.IO port, which defaults to 1234. If the header is absent, the firmware builds and prints that Wi-Fi playback is disabled.
-
-```cpp
-#define PIANO_WIFI_SSID "your-network"
-#define PIANO_WIFI_PASSWORD "your-password"
-#define PIANO_SERVER_HOST "192.0.2.10"
-#define PIANO_SERVER_PORT 1234
-```
+See [Direct-IP firmware updates](OTA.md) for the first USB installation, browser uploads, and bench checks.
 
 ## From MIDI to a key strike
 
 ```mermaid
 flowchart LR
-    BLE["BLE-MIDI callback"] --> S["ScheduleOn / ScheduleOff"]
     WiFi["Socket.IO network task"] --> I["FreeRTOS queue"]
     I --> B["PlaybackBuffer on Arduino loop"]
-    B --> S
+    B --> S["ScheduleOn / ScheduleOff"]
     S --> Q["Per-key PWM commands"]
     Q --> P["PCA9635 over I²C"]
     P --> K["MOSFET and solenoid"]
 ```
 
-1. **Input and timing.** BLE receives Note On and Note Off on all MIDI channels. It assigns each event a local deadline 200 ms after arrival. Wi-Fi receives future score events and assigns deadlines from a local playback start time. Both builds run without an LCD or local controls.
+1. **Input and timing.** Wi-Fi receives future score events and assigns deadlines from a local playback start time. The browser provides calibration and test strikes.
 2. **Mechanical scheduling.** `ScheduleOn` and `ScheduleOff` look at a key’s current and last scheduled state. A repeat needs time for the key to strike and return. Given enough space, the scheduler can move a queued release to make room. For some short notes it substitutes a bounceback, a short strike that releases promptly. It can also discard or revise conflicting commands when the requested motion will not fit.
 3. **PWM and calibration.** A `Note` expands a normal strike into a startup pulse, a velocity-dependent phase, and a hold until release. The velocity-dependent phase uses the per-key velocity bounds, firmware PWM range, and volume scaler. A bounceback has its own 30 ms waveform and ends at zero PWM. The firmware loads existing per-key velocity bounds from NVS. Use the web app’s calibration panel for tuning and test strikes with the WebSocket build.
 4. **Output and release.** The Arduino loop executes due `Commands` against the ESP32 clock, writes PWM, and updates key state. If a key is still held with no release scheduled after 10 seconds, the loop schedules an off command. Web playback also clears queued commands and releases active outputs when its session stops or fails.
@@ -77,7 +67,7 @@ Each board maps a note to `highest MIDI note on board - note`, so the highest no
 
 | Path | What it owns |
 | --- | --- |
-| [`src/main.cpp`](Player%20Piano/src/main.cpp) | Startup, BLE callbacks, scheduling decisions, Arduino loop, board definitions, and I²C output. |
+| [`src/main.cpp`](Player%20Piano/src/main.cpp) | Startup, scheduling, the actuator interlock, and I²C output. |
 | [`Note.cpp`](Player%20Piano/src/Note.cpp) and [`Commands.cpp`](Player%20Piano/src/Commands.cpp) | Per-key state and calibration, strike waveforms, and individual timestamped PWM writes. |
 | [`Settings.h`](Player%20Piano/include/Settings.h) | Timing, hardware constants, and runtime playback settings. |
 | [`WebPlayback.cpp`](Player%20Piano/src/WebPlayback.cpp), [`PlaybackBuffer.h`](Player%20Piano/include/PlaybackBuffer.h), and [`PlaybackClock.h`](Player%20Piano/include/PlaybackClock.h) | Wi-Fi transport, session lifecycle, score buffering, and the monotonic local clock. |
@@ -85,7 +75,7 @@ Each board maps a note to `highest MIDI note on board - note`, so the highest no
 
 ## Verify changes
 
-Build the three environments with the command above. The [native buffer test](Player%20Piano/test/web_playback_buffer.cpp) exercises batch order, deadline calculation, and fault handling without an ESP32. From the firmware directory, run it with a host C++ compiler, for example in a Visual Studio x64 Developer Command Prompt:
+Build the normal and trace environments with the command above. The [native buffer test](Player%20Piano/test/web_playback_buffer.cpp) exercises batch order, deadline calculation, and fault handling without an ESP32. From the firmware directory, run it with a host C++ compiler, for example in a Visual Studio x64 Developer Command Prompt:
 
 ```cmd
 cl /nologo /EHsc /std:c++17 /Iinclude /Fo"%TEMP%\piano-buffer.obj" /Fe"%TEMP%\piano-buffer.exe" test\web_playback_buffer.cpp

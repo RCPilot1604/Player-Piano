@@ -1,8 +1,8 @@
 # Player Piano system architecture
 
-Branch `branch-auto-calibration-fixed`
+Branch `codex/add-OTA`
 
-The ESP32 runs without a display. It receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE backend or uses WebSocket playback and browser calibration, depending on the build.
+The ESP32 receives scheduled MIDI events over Socket.IO. The browser provides tuning and test controls, and the firmware loads existing per-key velocity limits from NVS.
 
 ## Playback flow
 
@@ -14,7 +14,7 @@ The ESP32 runs without a display. It receives BLE-MIDI through the Arduino BLE-M
 
 | Module | Responsibility |
 | --- | --- |
-| [`src/main.cpp`](../Player%20Piano/src/main.cpp) | Owns startup, the input callbacks, scheduling decisions, the main loop, I²C output, and power-enable GPIO. Initializes notes from existing NVS velocity limits. Registers omnichannel BLE Note On and Note Off handlers and polls `MIDI.read()` in the Arduino loop. The connection LED reflects BLE status. |
+| [`src/main.cpp`](../Player%20Piano/src/main.cpp) | Owns startup, the scheduling loop, I²C output, and power-enable GPIO. The actuator interlock checks playback and calibration activity before acquiring maintenance and holds GPIO 25 low during OTA. |
 | `WebPlayback` | Uses Socket.IO and ArduinoJson on a separate FreeRTOS task. A bounded command queue feeds the playback loop, which owns the session and PWM state. |
 | [`Note`](../Player%20Piano/src/Note.cpp) | Holds the MIDI ID, per-key velocity limits, current and scheduled state, and a command vector. Maps incoming velocity through per-key bounds and the global volume scaler to PWM. Expands a strike into surge, velocity and hold phases, and a bounceback into a shorter sequence that ends in a release. |
 | [`Commands`](../Player%20Piano/src/Commands.cpp) | Stores the PWM value and execution time of one actuator step. |
@@ -24,8 +24,6 @@ The ESP32 runs without a display. It receives BLE-MIDI through the Arduino BLE-M
 ## Free play
 
 Free play is available on the WebSocket build and uses the same strike waveform as song playback. The server sends the global volume with each press. The firmware accepts free-play commands while its song buffer is idle, actuator power is enabled, and no calibration probe is active. Release clears that key's pending waveform and turns its output off. Song preparation, loss of actuator power or transport, queue overflow, and a 1.5 s heartbeat timeout clear held free-play keys. The existing per-note timeout also limits sustained output.
-
-On `branch-free-play`, `pio run -e esp32doit-devkit-v1 -e esp32doit-devkit-v1-websocket -e esp32doit-devkit-v1-websocket-trace` and the native `test/web_playback_buffer.cpp` test passed. Physical key movement and loudness still require a bench check.
 
 ## Browser acoustic calibration
 
@@ -39,17 +37,12 @@ Calibration probes run only while song playback and free play are idle and actua
 - [`EAGLE/`](../EAGLE/) contains PCB schematics, layouts, and fabrication exports for the ESP32 controller and solenoid drivers. [`CAD/`](../CAD/) contains the Fusion archive and STEP model for the mechanism. The EAGLE folder includes the `Board no 0R` variant.
 - [`test/`](../Player%20Piano/test/) includes a Mido generator and a manual playback fixture for notes 21–100. Its bundled Python environment is host-side. [`lib/`](../Player%20Piano/lib/) contains PlatformIO’s library-directory README.
 
-## Playback environments
+## Firmware environments and OTA
 
-- `esp32doit-devkit-v1` builds BLE-MIDI with the fork pinned at `38393e1` and NimBLE-Arduino 2.6.0. BLE schedules from local arrival time, with received-note logging enabled as on the base branch.
-- `esp32doit-devkit-v1-websocket` consumes version 1 of the device protocol in the server verification document. It supplies absolute local deadlines to the shared scheduler, flushes pending remote output on stop or transport loss, and uses the same PWM writes as BLE.
-- `esp32doit-devkit-v1-websocket-trace` adds batch, scheduling, and output markers. The network task drains the bounded trace queue so PWM processing never waits for the serial port.
+The WebSocket build uses device protocol v1. The trace build adds batch, scheduling, and output markers. The network task drains the bounded trace queue.
 
-For a Wi-Fi bench build, put the following definitions in the ignored `Player Piano/include/Passwords.h`. Use the NestJS host's LAN address and Socket.IO port. A build without the header prints a message and leaves Wi-Fi playback disabled.
+The USB-only provisioning environment seeds Wi-Fi settings, an HTTPS certificate and key, and an update token in the `piano-ota` NVS namespace. Release builds read that configuration at boot. The existing calibration stays in `settings`.
 
-```cpp
-#define PIANO_WIFI_SSID "test-network"
-#define PIANO_WIFI_PASSWORD "local-password"
-#define PIANO_SERVER_HOST "192.0.2.10"
-#define PIANO_SERVER_PORT 1234
-```
+The HTTPS listener on core 0 serves port 8443. It checks the update token, image family, size, and SHA-256. The core 1 actuator loop grants access to the inactive OTA partition only after the scheduler, free-play keys, calibration probe, and note queues are idle, GPIO 25 is low, and all enabled PWM channels have acknowledged zero. The Socket.IO task suspends the transport during maintenance and reconnects when playback is available.
+
+A boot awaiting verification keeps actuator power low until the expected application fingerprint, Wi-Fi, HTTPS listener, and PWM initialization pass. A failed boot requests rollback. See [Direct-IP firmware updates](../OTA.md) for provisioning and verification.
