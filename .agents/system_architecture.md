@@ -41,7 +41,7 @@ Calibration probes run only while song playback and free play are idle and actua
 
 The WebSocket build uses device protocol v1. The trace build adds batch, scheduling, and output markers. The network task drains the bounded trace queue.
 
-The USB-only provisioning environment seeds Wi-Fi settings, an HTTPS certificate and key, and an update token in the `piano-ota` NVS namespace. Release builds read that configuration at boot. The existing calibration stays in `settings`.
+The USB-only provisioning environment seeds Wi-Fi settings, an HTTPS certificate and key, and an update token in the `piano-ota` NVS namespace. Release builds read that configuration at boot. Optional static IPv4 settings live in a separate NVS key so rollback images can still read the original Wi-Fi configuration. The existing calibration stays in `settings`.
 
 The HTTPS listener on core 0 serves port 8443. It checks the update token, image family, size, and SHA-256. The core 1 actuator loop grants access to the inactive OTA partition only after the scheduler, free-play keys, calibration probe, and note queues are idle, GPIO 25 is low, and all enabled PWM channels have acknowledged zero. The Socket.IO task suspends the transport during maintenance and reconnects when playback is available.
 
