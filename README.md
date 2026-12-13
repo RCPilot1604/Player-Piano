@@ -43,9 +43,9 @@ flowchart LR
     P --> K["MOSFET and solenoid"]
 ```
 
-1. **Input and timing.** BLE receives Note On and Note Off on all MIDI channels. It assigns each event a local deadline 200 ms after arrival. Wi-Fi receives future score events and assigns deadlines from a local playback start time. The display’s `canSendBLE` flag gates remote scheduling in both builds while local calibration and test screens are active.
+1. **Input and timing.** BLE receives Note On and Note Off on all MIDI channels. It assigns each event a local deadline 200 ms after arrival. Wi-Fi receives future score events and assigns deadlines from a local playback start time. Both builds run without an LCD or local controls.
 2. **Mechanical scheduling.** `ScheduleOn` and `ScheduleOff` look at a key’s current and last scheduled state. A repeat needs time for the key to strike and return. Given enough space, the scheduler can move a queued release to make room. For some short notes it substitutes a bounceback, a short strike that releases promptly. It can also discard or revise conflicting commands when the requested motion will not fit.
-3. **PWM and calibration.** A `Note` expands a normal strike into a startup pulse, a velocity-dependent phase, and a hold until release. The velocity-dependent phase uses the per-key velocity bounds, configured PWM range, and volume scaler. A bounceback has its own 30 ms waveform and ends at zero PWM. The LCD and rotary encoder expose tuning and test strikes. NVS retains per-key velocity bounds and the adjustable PWM limits across restarts.
+3. **PWM and calibration.** A `Note` expands a normal strike into a startup pulse, a velocity-dependent phase, and a hold until release. The velocity-dependent phase uses the per-key velocity bounds, firmware PWM range, and volume scaler. A bounceback has its own 30 ms waveform and ends at zero PWM. The firmware loads existing per-key velocity bounds from NVS. Use the web app’s calibration panel for tuning and test strikes with the WebSocket build.
 4. **Output and release.** The Arduino loop executes due `Commands` against the ESP32 clock, writes PWM, and updates key state. If a key is still held with no release scheduled after 10 seconds, the loop schedules an off command. Web playback also clears queued commands and releases active outputs when its session stops or fails.
 
 ## Wi-Fi session and clock
@@ -79,7 +79,7 @@ Each board maps a note to `highest MIDI note on board - note`, so the highest no
 | --- | --- |
 | [`src/main.cpp`](Player%20Piano/src/main.cpp) | Startup, BLE callbacks, scheduling decisions, Arduino loop, board definitions, and I²C output. |
 | [`Note.cpp`](Player%20Piano/src/Note.cpp) and [`Commands.cpp`](Player%20Piano/src/Commands.cpp) | Per-key state and calibration, strike waveforms, and individual timestamped PWM writes. |
-| [`Settings.h`](Player%20Piano/include/Settings.h) and [`Display.cpp`](Player%20Piano/src/Display.cpp) | Timing and hardware constants, local controls, and persistent tuning. |
+| [`Settings.h`](Player%20Piano/include/Settings.h) | Timing, hardware constants, and runtime playback settings. |
 | [`WebPlayback.cpp`](Player%20Piano/src/WebPlayback.cpp), [`PlaybackBuffer.h`](Player%20Piano/include/PlaybackBuffer.h), and [`PlaybackClock.h`](Player%20Piano/include/PlaybackClock.h) | Wi-Fi transport, session lifecycle, score buffering, and the monotonic local clock. |
 | [`EAGLE/`](EAGLE/) and [`CAD/`](CAD/) | PCB design and fabrication files, plus Fusion and STEP models of the mechanism. |
 

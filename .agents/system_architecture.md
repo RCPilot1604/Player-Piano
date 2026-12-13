@@ -2,7 +2,7 @@
 
 Branch `branch-auto-calibration-fixed`
 
-The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE backend. The 16×2 LCD and rotary encoder provide local tuning and test controls.
+The ESP32 runs without a display. It receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE backend or uses WebSocket playback and browser calibration, depending on the build.
 
 ## Playback flow
 
@@ -14,17 +14,16 @@ The ESP32 receives BLE-MIDI through the Arduino BLE-MIDI library’s NimBLE back
 
 | Module | Responsibility |
 | --- | --- |
-| [`src/main.cpp`](../Player%20Piano/src/main.cpp) | Owns startup, the input callbacks, scheduling decisions, the main loop, I²C output, and power-enable GPIO. Registers omnichannel BLE Note On and Note Off handlers and polls `MIDI.read()` in the Arduino loop. The connection LED reflects BLE status. The display’s `canSendBLE` flag gates scheduling. |
+| [`src/main.cpp`](../Player%20Piano/src/main.cpp) | Owns startup, the input callbacks, scheduling decisions, the main loop, I²C output, and power-enable GPIO. Initializes notes from existing NVS velocity limits. Registers omnichannel BLE Note On and Note Off handlers and polls `MIDI.read()` in the Arduino loop. The connection LED reflects BLE status. |
 | `WebPlayback` | Uses Socket.IO and ArduinoJson on a separate FreeRTOS task. A bounded command queue feeds the playback loop, which owns the session and PWM state. |
 | [`Note`](../Player%20Piano/src/Note.cpp) | Holds the MIDI ID, per-key velocity limits, current and scheduled state, and a command vector. Maps incoming velocity through per-key bounds and the global volume scaler to PWM. Expands a strike into surge, velocity and hold phases, and a bounceback into a shorter sequence that ends in a release. |
 | [`Commands`](../Player%20Piano/src/Commands.cpp) | Stores the PWM value and execution time of one actuator step. |
 | [`Settings`](../Player%20Piano/include/Settings.h) | Holds the MIDI range, board address ranges, timing, PWM limits, runtime volume and PWM calibration, and solenoid enable state. The scheduling lookahead is 200 ms and the configured bounceback waveform is 30 ms. |
-| [`Display`](../Player%20Piano/src/Display.cpp) | Handles the 16×2 I²C LCD, encoder, and buttons. Provides volume, per-note velocity and PWM controls, and normal or bounceback test strikes. Initializes the note vector and calibration through ArduinoNvs and controls when incoming events may be scheduled. |
 | [`platformio.ini`](../Player%20Piano/platformio.ini) | Configures the Arduino ESP32 toolchain and branch-specific libraries and upload settings. Public firmware headers are in [`include/`](../Player%20Piano/include/). |
 
 ## Free play
 
-Free play is available on the WebSocket build and uses the same calibrated strike waveform as song playback. The server sends the global volume with each press. The firmware accepts free-play commands only while its song buffer is idle, actuator power is enabled, and the LCD permits remote playing. Release clears that key's pending waveform and turns its output off. Song preparation, local calibration, transport loss, queue overflow and a 1.5 s heartbeat timeout clear held free-play keys. The existing per-note timeout also limits sustained output.
+Free play is available on the WebSocket build and uses the same strike waveform as song playback. The server sends the global volume with each press. The firmware accepts free-play commands while its song buffer is idle, actuator power is enabled, and no calibration probe is active. Release clears that key's pending waveform and turns its output off. Song preparation, loss of actuator power or transport, queue overflow, and a 1.5 s heartbeat timeout clear held free-play keys. The existing per-note timeout also limits sustained output.
 
 On `branch-free-play`, `pio run -e esp32doit-devkit-v1 -e esp32doit-devkit-v1-websocket -e esp32doit-devkit-v1-websocket-trace` and the native `test/web_playback_buffer.cpp` test passed. Physical key movement and loudness still require a bench check.
 
@@ -32,7 +31,7 @@ On `branch-free-play`, `pio run -e esp32doit-devkit-v1 -e esp32doit-devkit-v1-we
 
 The WebSocket firmware advertises acoustic calibration capability during registration. The server may include a per-key acoustic profile in playback preparation. Manual bounds and a nine-point inverse loudness curve affect velocity mapping only during that WebSocket playback session. A mismatched PWM range bypasses the curve. The timing buffer and note scheduler retain their original responsibilities.
 
-Calibration probes run only while song playback and free play are idle, actuator power is enabled, and the LCD permits remote playback. Free-play commands are ignored during a probe. Preparing a song ends any active probe and releases held free-play keys. Probes address only enabled board channels, use existing waveform limits, force release on completion, cancellation or transport loss, and enforce a cooldown between strikes. Normal probes exercise the STARTUP, VELOCITY and HOLD phases. Optional perturbations reduce one phase input at a time. Bounceback probes issue individual strikes or short pairs using the existing bounceback phase settings, and report the actual interval so the microphone can assess retriggering. The bench must confirm the relation between these observations and physical movement before changing scheduler timings.
+Calibration probes run only while song playback and free play are idle and actuator power is enabled. Free-play commands are ignored during a probe. Preparing a song ends any active probe and releases held free-play keys. Probes address only enabled board channels, use existing waveform limits, force release on completion, cancellation or transport loss, and enforce a cooldown between strikes. Normal probes exercise the STARTUP, VELOCITY and HOLD phases. Optional perturbations reduce one phase input at a time. Bounceback probes issue individual strikes or short pairs using the existing bounceback phase settings, and report the actual interval so the microphone can assess retriggering. The bench must confirm the relation between these observations and physical movement before changing scheduler timings.
 
 ## Hardware and test assets
 

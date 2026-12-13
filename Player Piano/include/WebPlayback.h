@@ -6,7 +6,7 @@ class Settings;
 
 namespace webPlayback {
 bool begin();
-void poll(Settings &settings, bool canPlay);
+void poll(Settings &settings);
 void finishFrame();
 #ifdef PIANO_PLAYBACK_TRACE
 void recordOutput(uint8_t note, uint8_t pwm, uint64_t deadlineMs);
