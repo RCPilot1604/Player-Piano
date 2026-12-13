@@ -3,13 +3,16 @@
 #include <stdint.h>
 #ifndef COMMANDS_H
 #define COMMANDS_H
+// Stores one PWM step in a key's actuator waveform with its absolute deadline
+// in local milliseconds.
 class Commands{
   private:
     int pwm;
-    unsigned long runAt;
+    uint64_t runAt;
   public:
-    Commands(int pwm, unsigned long runAt) : pwm(pwm), runAt(runAt) {}
+    // Pairs the output duty cycle with the time when the loop should write it.
+    Commands(int pwm, uint64_t runAt) : pwm(pwm), runAt(runAt) {}
     int getPwm();
-    unsigned long getRunAt();
+    uint64_t getRunAt();
 };
 #endif
