@@ -5,7 +5,7 @@
 class Settings;
 
 namespace webPlayback {
-bool begin();
+bool begin(bool actuatorsReady);
 bool actuatorsIdle();
 void discardCommands();
 void poll(Settings &settings);

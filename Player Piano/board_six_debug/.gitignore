@@ -1,0 +1,5 @@
+.pio/
+camera_*.jpg
+best_*.jpg
+observations.csv
+serial.log

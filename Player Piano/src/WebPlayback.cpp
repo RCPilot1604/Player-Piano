@@ -110,6 +110,7 @@ std::atomic<bool> disconnected{false};
 std::atomic<bool> overflowed{false};
 bool transportConnected = false;  // Used by the network task only.
 bool welcomed = false;
+bool actuatorsReadyAtStartup = false;
 PlaybackBuffer buffer;
 bool muted = false;
 std::bitset<128> freePlayKeys;
@@ -225,8 +226,10 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   if (data["v"] != protocolVersion) return;
   // Wait for the server's invitation after joining the Socket.IO namespace.
   if (strcmp(name, "pianoIdentify") == 0) {
-    constexpr char hello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true,\"acousticCalibration\":1}]";
-    socket.sendEvent(hello, sizeof(hello) - 1);
+    constexpr char readyHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true,\"acousticCalibration\":1}]";
+    constexpr char unavailableHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":false,\"acousticCalibration\":1}]";
+    const char *hello = actuatorsReadyAtStartup ? readyHello : unavailableHello;
+    socket.sendEvent(hello, std::strlen(hello));
     return;
   }
   if (strcmp(name, "deviceWelcome") == 0) {
@@ -610,7 +613,8 @@ void stop(int64_t now, const char *reason = nullptr, bool lost = false) {
 
 // Creates the transfer queues and starts the dedicated network task when Wi-Fi
 // playback is configured.
-bool begin() {
+bool begin(bool actuatorsReady) {
+  actuatorsReadyAtStartup = actuatorsReady;
   if (!pianoOta::wifiSsid()[0]) {
     Serial.println("Wi-Fi disabled. Install the USB provisioning build to configure it.");
     return false;
