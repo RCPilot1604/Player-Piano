@@ -24,7 +24,7 @@ Settings mySettings;  //create a settings object
 #define BOARD_THREE
 #define BOARD_FOUR
 #define BOARD_FIVE
-//#define BOARD_SIX
+#define BOARD_SIX
 
 #define PCA_CONNECTED  //uncomment for code uploaded to final PCB
 
