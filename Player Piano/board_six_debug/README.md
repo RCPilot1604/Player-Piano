@@ -38,3 +38,8 @@ The production BOARD_SIX mapping was changed from notes 101-108 -> channels
 7-0 to notes 101-108 -> channels 15-8. The regular WebSocket firmware was
 rebuilt, uploaded through COM16, and confirmed to boot and reconnect. Browser
 free play was not used as evidence for this standalone hardware test.
+
+The original error came from using `BOARD_6_MAX_ID` as the channel origin.
+That works on boards 1-5 because each has 16 notes, but it maps the first note
+of the eight-note BOARD_SIX to channel 7. Using the first note of its full
+16-channel span maps 101 to 15 and 108 to 8, matching the other boards.

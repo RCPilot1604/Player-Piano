@@ -493,9 +493,9 @@ void writeNotePwm(uint8_t midiId, uint8_t pwm) {
 #endif
 #ifdef BOARD_SIX
   if (midiId >= mySettings.BOARD_6_MIN_ID && midiId <= mySettings.BOARD_6_MAX_ID) {
-    // The independent 0x45 sweep lit the LED8-LED15 half; LED0-LED7
-    // stayed dark in the USB camera view.
-    const uint8_t channel = 8 + mySettings.BOARD_6_MAX_ID - midiId;
+    // Each board starts at channel 15. BOARD_SIX uses only the first eight
+    // positions of that 16-channel span: MIDI 101 -> 15, MIDI 108 -> 8.
+    const uint8_t channel = 15 - (midiId - mySettings.BOARD_6_MIN_ID);
 #ifdef PIANO_PLAYBACK_TRACE
     Serial.printf("boardSixPwm,%u,%u,%u\n", midiId, channel, pwm);
 #endif
