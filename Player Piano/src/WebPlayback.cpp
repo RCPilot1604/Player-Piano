@@ -226,10 +226,12 @@ void profileReply(uint32_t id, size_t next, bool ready = false, const char *erro
 }
 
 bool validWaveform(const Settings::WaveformProfile &profile) {
-  static_assert(sizeof(Settings::WaveformProfile) == 3 + 88 * (1 + 9 * 5 + 1 + 5), "Unexpected waveform layout");
+  static_assert(sizeof(Settings::WaveformProfile) == 3 + 88 * (3 + 9 * 5 + 1 + 5), "Unexpected waveform layout");
   if (profile.format != 2 || profile.minPwm != 0 || profile.maxPwm != 140) return false;
   for (const auto &key : profile.keys) {
     if (key.active > 1 || key.bounceActive > 1) return false;
+    if (!((key.min == 255 && key.max == 255) ||
+          (key.min <= key.max && key.max <= 127))) return false;
     if (key.active) {
       for (const auto &point : key.points) {
         if (point.surgeMs < 1 || point.surgeMs > 10 || point.velocityPwm > 140 ||

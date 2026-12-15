@@ -29,6 +29,7 @@ public:
   };
   struct WaveformKey {
     uint8_t active;
+    uint8_t min, max;
     WaveformPoint points[waveformKnots];
     uint8_t bounceActive;
     WaveformPoint bounce;

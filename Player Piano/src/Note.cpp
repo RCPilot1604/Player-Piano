@@ -48,7 +48,10 @@ void Note::scheduleOn(uint8_t vel, uint64_t TD){
     if (const auto *profile = mySettings.waveformProfile) {
       const auto &key = profile->keys[midiId - mySettings.MIN_NOTE_ID];
       if (key.active) {
-        const uint32_t scaled = static_cast<uint32_t>(vel) * mySettings.getVolumeScaler() *
+        const uint8_t low = key.min <= key.max && key.max <= 127 ? key.min : minVelocity;
+        const uint8_t high = key.min <= key.max && key.max <= 127 ? key.max : maxVelocity;
+        const uint8_t mapped = low + static_cast<uint16_t>(vel) * (high - low) / 127;
+        const uint32_t scaled = static_cast<uint32_t>(mapped) * mySettings.getVolumeScaler() *
           (Settings::waveformKnots - 1);
         const uint32_t position = scaled / 100;
         const uint32_t index = position / 127;
@@ -131,6 +134,13 @@ uint8_t Note::calculateVelocity(byte midiVelocity){
   uint8_t low = minVelocity;
   uint8_t high = maxVelocity;
 #ifdef PIANO_WEBSOCKET
+  if (const auto *profile = mySettings.waveformProfile) {
+    const auto &key = profile->keys[midiId - mySettings.MIN_NOTE_ID];
+    if (key.min <= key.max && key.max <= 127) {
+      return key.min + static_cast<uint32_t>(midiVelocity) * mySettings.getVolumeScaler() *
+        (key.max - key.min) / (127 * 100);
+    }
+  }
   if (const auto *profile = mySettings.acousticProfile) {
     const auto &key = profile->keys[midiId - mySettings.MIN_NOTE_ID];
     const bool manual = key.min <= key.max && key.max <= 127;
