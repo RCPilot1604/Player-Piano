@@ -25,7 +25,7 @@ Note &calibrationKey(uint8_t note);
 namespace webPlayback {
 namespace {
 // Identifies work the network task hands to the playback loop.
-enum class CommandType { Prepare, Batch, Arm, Stop, Volume, Heartbeat, CalibrationInfo, Probe, BounceProbe, CancelProbe };
+enum class CommandType { Prepare, Batch, Arm, Stop, Volume, Heartbeat, CalibrationInfo, Probe, WaveformProbe, BounceProbe, WaveformBounceProbe, CancelProbe };
 enum class FreePlayCommand : uint8_t { None, Key, Stop, Heartbeat };
 // Identifies playback status updates sent from the loop to the network task.
 enum class NoticeType { Armed, Playing, Ended, Fault };
@@ -41,6 +41,7 @@ struct Command {
   int64_t b;
   uint8_t volume;
   uint8_t count;
+  Settings::WaveformPoint waveform;
   Event events[batchSize];
 };
 
@@ -78,7 +79,9 @@ QueueHandle_t commands;
 QueueHandle_t notices;
 struct PendingProfile {
   uint32_t id;
+  uint8_t format = 1;
   Settings::AcousticProfile profile;
+  Settings::WaveformProfile waveform;
 };
 
 struct CalibrationNotice {
@@ -101,6 +104,9 @@ struct CalibrationNotice {
 QueueHandle_t profiles;
 QueueHandle_t calibrationNotices;
 PendingProfile activeProfile;
+PendingProfile stagedProfile;
+size_t stagedBytes = 0;
+uint32_t stagedCrc = 0;
 CalibrationNotice probe;
 int probePhase = -1;
 int64_t probeAt = 0;
@@ -169,6 +175,8 @@ void resetTransport() {
   xQueueReset(notices);
   xQueueReset(profiles);
   xQueueReset(calibrationNotices);
+  stagedProfile.id = 0;
+  stagedBytes = 0;
   disconnected.store(true);
 }
 
@@ -179,6 +187,7 @@ int hexDigit(char digit) {
 }
 
 bool decodeProfile(const char *encoded, PendingProfile &pending) {
+  pending.format = 1;
   auto &profile = pending.profile;
   static_assert(sizeof(profile) == 2 + 88 * (2 + Settings::acousticKnots), "Unexpected profile layout");
   if (!encoded || strlen(encoded) != 2 * sizeof(profile)) return false;
@@ -200,6 +209,52 @@ bool decodeProfile(const char *encoded, PendingProfile &pending) {
     }
   }
   return true;
+}
+
+// Profile v2 is transferred in small ordered chunks so no Socket.IO frame
+// approaches the ArduinoJson receive limit. Only a complete validated image
+// may enter the scheduler's profile queue.
+void profileReply(uint32_t id, size_t next, bool ready = false, const char *error = nullptr) {
+  char payload[180];
+  if (error) snprintf(payload, sizeof(payload),
+    "[\"deviceProfile\",{\"v\":1,\"id\":%lu,\"error\":\"%s\"}]",
+    static_cast<unsigned long>(id), error);
+  else snprintf(payload, sizeof(payload),
+    "[\"deviceProfile\",{\"v\":1,\"id\":%lu,\"next\":%u,\"ready\":%s}]",
+    static_cast<unsigned long>(id), static_cast<unsigned>(next), ready ? "true" : "false");
+  socket.sendEvent(payload, strlen(payload));
+}
+
+bool validWaveform(const Settings::WaveformProfile &profile) {
+  static_assert(sizeof(Settings::WaveformProfile) == 3 + 88 * (1 + 9 * 5 + 1 + 5), "Unexpected waveform layout");
+  if (profile.format != 2 || profile.minPwm != 0 || profile.maxPwm != 140) return false;
+  for (const auto &key : profile.keys) {
+    if (key.active > 1 || key.bounceActive > 1) return false;
+    if (key.active) {
+      for (const auto &point : key.points) {
+        if (point.surgeMs < 1 || point.surgeMs > 10 || point.velocityPwm > 140 ||
+            point.velocityMs < 1 || point.velocityMs > 50 ||
+            point.holdPwm > 127 || point.surgeMs + point.velocityMs > 60) return false;
+      }
+    }
+    if (key.bounceActive) {
+      const auto &bounce = key.bounce;
+      if (bounce.surgeMs < 1 || bounce.surgeMs > 20 || bounce.velocityPwm > 140 ||
+          bounce.velocityMs < 1 || bounce.velocityMs > 10 ||
+          bounce.surgeMs + bounce.velocityMs > 30 || bounce.holdPwm != 0) return false;
+    }
+  }
+  return true;
+}
+
+uint32_t waveformCrc(const uint8_t *bytes, size_t count) {
+  uint32_t crc = 0xffffffff;
+  for (size_t index = 0; index < count; ++index) {
+    crc ^= bytes[index];
+    for (int bit = 0; bit < 8; ++bit)
+      crc = (crc >> 1) ^ (crc & 1 ? 0xedb88320UL : 0);
+  }
+  return ~crc;
 }
 
 // Handles connection events and validates incoming Socket.IO payloads on the
@@ -226,8 +281,8 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   if (data["v"] != protocolVersion) return;
   // Wait for the server's invitation after joining the Socket.IO namespace.
   if (strcmp(name, "pianoIdentify") == 0) {
-    constexpr char readyHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true,\"acousticCalibration\":1}]";
-    constexpr char unavailableHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":false,\"acousticCalibration\":1}]";
+    constexpr char readyHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true,\"acousticCalibration\":1,\"waveformCalibration\":2}]";
+    constexpr char unavailableHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":false,\"acousticCalibration\":1,\"waveformCalibration\":2}]";
     const char *hello = actuatorsReadyAtStartup ? readyHello : unavailableHello;
     socket.sendEvent(hello, std::strlen(hello));
     return;
@@ -248,6 +303,59 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   }
 #endif
   if (!welcomed || !data["id"].is<uint32_t>()) return;
+
+  if (strcmp(name, "pianoProfileBegin") == 0) {
+    const uint32_t id = data["id"];
+    if (!id || !data["bytes"].is<uint16_t>() ||
+        data["bytes"].as<uint16_t>() != sizeof(Settings::WaveformProfile) ||
+        !data["crc32"].is<uint32_t>()) {
+      profileReply(id, 0, false, "Invalid profile size");
+      return;
+    }
+    stagedProfile.id = id;
+    stagedProfile.format = 2;
+    stagedBytes = 0;
+    stagedCrc = data["crc32"].as<uint32_t>();
+    std::memset(&stagedProfile.waveform, 0, sizeof(stagedProfile.waveform));
+    profileReply(id, 0);
+    return;
+  }
+  if (strcmp(name, "pianoProfileChunk") == 0) {
+    const uint32_t id = data["id"];
+    const char *encoded = data["hex"] | "";
+    const size_t count = strlen(encoded);
+    if (id != stagedProfile.id || !id || !data["offset"].is<uint16_t>() ||
+        data["offset"].as<uint16_t>() != stagedBytes || !count || count > 384 ||
+        count % 2 || stagedBytes + count / 2 > sizeof(stagedProfile.waveform)) {
+      profileReply(id, stagedBytes, false, "Invalid profile chunk");
+      return;
+    }
+    auto *bytes = reinterpret_cast<uint8_t *>(&stagedProfile.waveform);
+    for (size_t i = 0; i < count; i += 2) {
+      const int high = hexDigit(encoded[i]);
+      const int low = hexDigit(encoded[i + 1]);
+      if (high < 0 || low < 0) {
+        profileReply(id, stagedBytes, false, "Invalid profile hex");
+        return;
+      }
+      bytes[stagedBytes + i / 2] = high * 16 + low;
+    }
+    stagedBytes += count / 2;
+    profileReply(id, stagedBytes);
+    return;
+  }
+  if (strcmp(name, "pianoProfileCommit") == 0) {
+    const uint32_t id = data["id"];
+    if (id != stagedProfile.id || !id || stagedBytes != sizeof(stagedProfile.waveform) ||
+        waveformCrc(reinterpret_cast<const uint8_t *>(&stagedProfile.waveform), stagedBytes) != stagedCrc ||
+        !validWaveform(stagedProfile.waveform) || xQueueOverwrite(profiles, &stagedProfile) != pdTRUE) {
+      profileReply(id, stagedBytes, false, "Invalid waveform profile");
+      return;
+    }
+    stagedProfile.id = 0;
+    profileReply(id, stagedBytes, true);
+    return;
+  }
 
   Command command{};
   command.id = data["id"];
@@ -276,6 +384,7 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     command.a = data["positionUs"];
     command.b = data["durationUs"];
     command.volume = data["volume"];
+    if (data["waveformProfile"] == true) command.count = 2;
     if (data.containsKey("acousticProfile")) {
       PendingProfile pending{};
       pending.id = command.id;
@@ -327,6 +436,17 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     command.a = data["note"].as<uint8_t>();
     command.volume = data["velocity"];
     command.b = data["variant"].as<uint8_t>();
+  } else if (strcmp(name, "pianoCalibrationWaveformProbe") == 0) {
+    if (!data["note"].is<uint8_t>() || !data["velocity"].is<uint8_t>() ||
+        !data["surgePwm"].is<uint8_t>() || !data["surgeMs"].is<uint8_t>() ||
+        !data["velocityPwm"].is<uint8_t>() || !data["velocityMs"].is<uint8_t>() ||
+        !data["holdPwm"].is<uint8_t>()) return;
+    command.type = CommandType::WaveformProbe;
+    command.a = data["note"].as<uint8_t>();
+    command.volume = data["velocity"].as<uint8_t>();
+    command.waveform = {data["surgePwm"].as<uint8_t>(), data["surgeMs"].as<uint8_t>(),
+      data["velocityPwm"].as<uint8_t>(), data["velocityMs"].as<uint8_t>(),
+      data["holdPwm"].as<uint8_t>()};
   } else if (strcmp(name, "pianoCalibrationBounce") == 0) {
     if (!data["note"].is<uint8_t>() || !data["velocity"].is<uint8_t>() ||
         !data["intervalMs"].is<uint16_t>()) return;
@@ -334,6 +454,17 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     command.a = data["note"].as<uint8_t>();
     command.volume = data["velocity"];
     command.b = data["intervalMs"].as<uint16_t>();
+  } else if (strcmp(name, "pianoCalibrationWaveformBounce") == 0) {
+    if (!data["note"].is<uint8_t>() || !data["velocity"].is<uint8_t>() ||
+        !data["intervalMs"].is<uint16_t>() || !data["surgePwm"].is<uint8_t>() ||
+        !data["surgeMs"].is<uint8_t>() || !data["velocityPwm"].is<uint8_t>() ||
+        !data["velocityMs"].is<uint8_t>()) return;
+    command.type = CommandType::WaveformBounceProbe;
+    command.a = data["note"].as<uint8_t>();
+    command.volume = data["velocity"].as<uint8_t>();
+    command.b = data["intervalMs"].as<uint16_t>();
+    command.waveform = {data["surgePwm"].as<uint8_t>(), data["surgeMs"].as<uint8_t>(),
+      data["velocityPwm"].as<uint8_t>(), data["velocityMs"].as<uint8_t>(), 0};
   } else if (strcmp(name, "pianoCalibrationCancel") == 0) {
     command.type = CommandType::CancelProbe;
   } else {
@@ -563,7 +694,20 @@ void calibrationCommand(const Command &command, Settings &settings, bool ready, 
              (command.type == CommandType::Probe && command.b > 6) ||
              (command.type == CommandType::BounceProbe && command.b != 0 &&
               (command.b < settings.BOUNCEBACK_DURATION + 3 || command.b > 250)) ||
-             reply.minPwm > reply.maxPwm || reply.maxPwm > settings.MAX_PWM) {
+              reply.minPwm > reply.maxPwm || reply.maxPwm > settings.MAX_PWM ||
+              (command.type == CommandType::WaveformProbe &&
+               (command.waveform.surgeMs < 1 || command.waveform.surgeMs > 10 ||
+                command.waveform.velocityMs < 1 || command.waveform.velocityMs > 50 ||
+                command.waveform.velocityPwm > settings.MAX_PWM ||
+                command.waveform.holdPwm > settings.HOLD_PWM ||
+                command.waveform.surgeMs + command.waveform.velocityMs > 60)) ||
+              (command.type == CommandType::WaveformBounceProbe &&
+               (command.waveform.surgeMs < 1 || command.waveform.surgeMs > 20 ||
+                command.waveform.velocityMs < 1 || command.waveform.velocityMs > 10 ||
+                command.waveform.velocityPwm > settings.MAX_PWM ||
+                command.waveform.surgeMs + command.waveform.velocityMs > 30 ||
+                (command.b != 0 && (command.b < command.waveform.surgeMs +
+                  command.waveform.velocityMs + 3 || command.b > 250))))) {
     reply.error = "Unsupported key, velocity, variant, or PWM settings";
   } else {
     reply.note = command.a;
@@ -577,6 +721,22 @@ void calibrationCommand(const Command &command, Settings &settings, bool ready, 
         reply.secondPhase = reply.count;
         appendBounce(reply, settings, pwm);
       }
+    } else if (command.type == CommandType::WaveformBounceProbe) {
+      const auto &wave = command.waveform;
+      reply.bounce = true;
+      appendPhase(reply, wave.surgePwm, wave.surgeMs);
+      appendPhase(reply, wave.velocityPwm, wave.velocityMs);
+      if (command.b) {
+        appendPhase(reply, 0, command.b - wave.surgeMs - wave.velocityMs);
+        reply.secondPhase = reply.count;
+        appendPhase(reply, wave.surgePwm, wave.surgeMs);
+        appendPhase(reply, wave.velocityPwm, wave.velocityMs);
+      }
+    } else if (command.type == CommandType::WaveformProbe) {
+      const auto &wave = command.waveform;
+      appendPhase(reply, wave.surgePwm, wave.surgeMs);
+      appendPhase(reply, wave.velocityPwm, wave.velocityMs);
+      appendPhase(reply, wave.holdPwm, 350 - wave.surgeMs - wave.velocityMs);
     } else {
       appendPhase(reply, settings.ON_PWM, settings.STARTUP_DURATION);
       appendPhase(reply, pwm, note.velocityDuration(command.volume));
@@ -671,7 +831,7 @@ void poll(Settings &settings) {
   }
   const bool canFreePlay = settings.getSolenoidState();
   if (!canFreePlay || now - lastFreePlayHeartbeat >= heartbeatTimeoutUs) releaseFreePlay();
-  if (buffer.state == State::Idle) settings.acousticProfile = nullptr;
+  if (buffer.state == State::Idle) { settings.acousticProfile = nullptr; settings.waveformProfile = nullptr; }
   const bool ready = canFreePlay && settings.getSolenoidLastState();
   pollProbe(now, ready);
 
@@ -689,12 +849,14 @@ void poll(Settings &settings) {
         if (freePlayKeys.test(note) == pressed) continue;
         if (pressed) {
           settings.acousticProfile = nullptr;
+          settings.waveformProfile = nullptr;
           settings.setVolumeScaler(command.volume);
         }
         PlayFreePlayKey(note, pressed);
         freePlayKeys.set(note, pressed);
       }
     } else if (command.type == CommandType::CalibrationInfo || command.type == CommandType::Probe ||
+        command.type == CommandType::WaveformProbe || command.type == CommandType::WaveformBounceProbe ||
         command.type == CommandType::BounceProbe) {
       calibrationCommand(command, settings, ready && buffer.state == State::Idle && freePlayKeys.none(), now);
     } else if (command.type == CommandType::CancelProbe) {
@@ -706,8 +868,14 @@ void poll(Settings &settings) {
         releaseFreePlay();
         if (replacing) ReleasePlayback();
         settings.acousticProfile = nullptr;
+        settings.waveformProfile = nullptr;
         if (command.count && xQueuePeek(profiles, &activeProfile, 0) == pdTRUE &&
-            activeProfile.id == command.id) settings.acousticProfile = &activeProfile.profile;
+            activeProfile.id == command.id) {
+          if (command.count == 1 && activeProfile.format == 1)
+            settings.acousticProfile = &activeProfile.profile;
+          if (command.count == 2 && activeProfile.format == 2)
+            settings.waveformProfile = &activeProfile.waveform;
+        }
         settings.setVolumeScaler(command.volume);
         muted = command.volume == 0;
         lastHeartbeat = now;
@@ -747,6 +915,8 @@ void poll(Settings &settings) {
         case CommandType::Prepare:
         case CommandType::CalibrationInfo:
         case CommandType::Probe:
+        case CommandType::WaveformProbe:
+        case CommandType::WaveformBounceProbe:
         case CommandType::BounceProbe:
         case CommandType::CancelProbe:
           break;
@@ -754,7 +924,7 @@ void poll(Settings &settings) {
     }
   }
 
-  if (buffer.state == State::Idle) settings.acousticProfile = nullptr;
+  if (buffer.state == State::Idle) { settings.acousticProfile = nullptr; settings.waveformProfile = nullptr; }
   now = esp_timer_get_time();
   if (buffer.state != State::Idle && now - lastHeartbeat >= heartbeatTimeoutUs) {
     stop(now, "Piano heartbeat timed out");
