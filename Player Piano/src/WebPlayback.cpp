@@ -108,6 +108,8 @@ PendingProfile stagedProfile;
 size_t stagedBytes = 0;
 uint32_t stagedCrc = 0;
 CalibrationNotice probe;
+CalibrationNotice lastProbeReply{};
+bool lastProbeReplyValid = false;
 int probePhase = -1;
 int64_t probeAt = 0;
 int64_t probeStartedAt = 0;
@@ -642,6 +644,8 @@ void finishProbe(const char *error = nullptr) {
   writeNotePwm(probe.note, 0);
   probePhase = -1;
   probe.error = error;
+  lastProbeReply = probe;
+  lastProbeReplyValid = true;
   xQueueSend(calibrationNotices, &probe, 0);
 }
 
@@ -676,6 +680,15 @@ void appendBounce(CalibrationNotice &reply, const Settings &settings, uint8_t pw
 }
 
 void calibrationCommand(const Command &command, Settings &settings, bool ready, int64_t now) {
+  if (command.type != CommandType::CalibrationInfo) {
+    // A repeated request ID asks for the result of the same strike. Never
+    // energize the solenoid a second time because its reply was delayed.
+    if (probePhase >= 0 && command.id == probe.id) return;
+    if (lastProbeReplyValid && command.id == lastProbeReply.id) {
+      xQueueSend(calibrationNotices, &lastProbeReply, 0);
+      return;
+    }
+  }
   CalibrationNotice reply{};
   reply.id = command.id;
   reply.minPwm = settings.getMinDPWM();
@@ -757,6 +770,10 @@ void calibrationCommand(const Command &command, Settings &settings, bool ready, 
     probeStartedAt = probeAt = esp_timer_get_time();
     return;
   }
+  if (command.type != CommandType::CalibrationInfo) {
+    lastProbeReply = reply;
+    lastProbeReplyValid = true;
+  }
   xQueueSend(calibrationNotices, &reply, 0);
 }
 
@@ -824,6 +841,7 @@ void poll(Settings &settings) {
   int64_t now = esp_timer_get_time();
   if (disconnected.exchange(false)) {
     finishProbe("Piano disconnected");
+    lastProbeReplyValid = false;
     stop(now, nullptr, true);
   }
   if (overflowed.exchange(false)) {
