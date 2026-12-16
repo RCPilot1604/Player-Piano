@@ -105,6 +105,9 @@ QueueHandle_t profiles;
 QueueHandle_t calibrationNotices;
 PendingProfile activeProfile;
 PendingProfile stagedProfile;
+// Keep the legacy profile off the socket task's stack. A PendingProfile also
+// contains the full waveform table, even when only the acoustic format is used.
+PendingProfile legacyProfile;
 size_t stagedBytes = 0;
 uint32_t stagedCrc = 0;
 uint32_t committedProfileId = 0;
@@ -407,13 +410,12 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     command.volume = data["volume"];
     if (data["waveformProfile"] == true) command.count = 2;
     if (data.containsKey("acousticProfile")) {
-      PendingProfile pending{};
-      pending.id = command.id;
-      if (!decodeProfile(data["acousticProfile"].as<const char *>(), pending)) {
+      legacyProfile.id = command.id;
+      if (!decodeProfile(data["acousticProfile"].as<const char *>(), legacyProfile)) {
         overflowed.store(true);
         return;
       }
-      xQueueOverwrite(profiles, &pending);
+      xQueueOverwrite(profiles, &legacyProfile);
       command.count = 1;
     }
   } else if (strcmp(name, "pianoBatch") == 0) {
@@ -823,7 +825,7 @@ bool begin(bool actuatorsReady) {
   traces = xQueueCreate(256, sizeof(Trace));
 #endif
   if (commands && notices && profiles && calibrationNotices &&
-      xTaskCreatePinnedToCore(networkTask, "piano-socket", 8192, nullptr, 1, nullptr, 0) == pdPASS) {
+      xTaskCreatePinnedToCore(networkTask, "piano-socket", 12288, nullptr, 1, nullptr, 0) == pdPASS) {
     return true;
   }
   if (commands) vQueueDelete(commands);
