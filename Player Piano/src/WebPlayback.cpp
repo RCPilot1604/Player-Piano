@@ -123,6 +123,10 @@ std::atomic<bool> disconnected{false};
 std::atomic<bool> overflowed{false};
 bool transportConnected = false;  // Used by the network task only.
 bool welcomed = false;
+bool helloPending = false;
+uint32_t connectedAt = 0;
+uint32_t lastServerEventAt = 0;
+uint32_t helloSentAt = 0;
 bool actuatorsReadyAtStartup = false;
 PlaybackBuffer buffer;
 bool muted = false;
@@ -178,6 +182,7 @@ void report(NoticeType type, int64_t now, const char *reason = nullptr) {
 void resetTransport() {
   transportConnected = false;
   welcomed = false;
+  helloPending = false;
   xQueueReset(commands);
   xQueueReset(notices);
   xQueueReset(profiles);
@@ -185,6 +190,16 @@ void resetTransport() {
   stagedProfile.id = 0;
   stagedBytes = 0;
   disconnected.store(true);
+}
+
+bool sendHello() {
+  constexpr char readyHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true,\"acousticCalibration\":1,\"waveformCalibration\":2}]";
+  constexpr char unavailableHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":false,\"acousticCalibration\":1,\"waveformCalibration\":2}]";
+  const char *hello = actuatorsReadyAtStartup ? readyHello : unavailableHello;
+  if (!socket.sendEvent(hello, std::strlen(hello))) return false;
+  helloPending = true;
+  helloSentAt = millis();
+  return true;
 }
 
 int hexDigit(char digit) {
@@ -270,12 +285,16 @@ uint32_t waveformCrc(const uint8_t *bytes, size_t count) {
 // network task. Passes actuator commands to the loop through bounded queues.
 void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   if (type == sIOtype_DISCONNECT) {
+    Serial.println("Piano playback socket disconnected.");
     resetTransport();
     return;
   }
   if (type == sIOtype_CONNECT) {
     socket.send(sIOtype_CONNECT, "/");
     transportConnected = true;
+    connectedAt = millis();
+    lastServerEventAt = connectedAt;
+    helloPending = false;
     return;
   }
   if (type != sIOtype_EVENT) return;
@@ -288,16 +307,15 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
   const char *name = document[0] | "";
   const JsonObjectConst data = document[1].as<JsonObjectConst>();
   if (data["v"] != protocolVersion) return;
+  lastServerEventAt = millis();
   // Wait for the server's invitation after joining the Socket.IO namespace.
   if (strcmp(name, "pianoIdentify") == 0) {
-    constexpr char readyHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":true,\"acousticCalibration\":1,\"waveformCalibration\":2}]";
-    constexpr char unavailableHello[] = "[\"deviceHello\",{\"v\":1,\"freePlay\":false,\"acousticCalibration\":1,\"waveformCalibration\":2}]";
-    const char *hello = actuatorsReadyAtStartup ? readyHello : unavailableHello;
-    socket.sendEvent(hello, std::strlen(hello));
+    sendHello();
     return;
   }
   if (strcmp(name, "deviceWelcome") == 0) {
     welcomed = true;
+    helloPending = false;
     Serial.println("Piano playback server connected.");
     return;
   }
@@ -585,6 +603,23 @@ void networkTask(void *) {
       const int64_t loopStarted = esp_timer_get_time();
 #endif
       socket.loop();
+      if (transportConnected) {
+        const uint32_t nowMs = millis();
+        // A TCP connection can survive after the Socket.IO device session is
+        // lost. Re-identify during silence and reconnect if no welcome arrives.
+        if (!socket.isConnected() || (helloPending && nowMs - helloSentAt > 5000)) {
+          Serial.println("Piano playback handshake timed out; reconnecting.");
+          socket.disconnect();
+          resetTransport();
+        } else if (!helloPending &&
+                   (welcomed ? nowMs - lastServerEventAt > 15000
+                             : nowMs - connectedAt > 1500) &&
+                   !sendHello()) {
+          Serial.println("Piano playback hello failed; reconnecting.");
+          socket.disconnect();
+          resetTransport();
+        }
+      }
 #ifdef PIANO_PLAYBACK_TRACE
       if (esp_timer_get_time() - loopStarted > 15000) {
         trace("socketLoop", 0, 0, 0, -1, loopStarted);
@@ -620,7 +655,8 @@ void networkTask(void *) {
         trace("statusSend", notice.id, static_cast<uint32_t>(notice.type), sent ? 1 : 0,
               notice.positionUs, sendStarted);
 #else
-        socket.sendEvent(encoded.c_str(), encoded.length());
+        if (!socket.sendEvent(encoded.c_str(), encoded.length()))
+          Serial.println("Piano playback status send failed.");
 #endif
       }
       CalibrationNotice calibration;
@@ -800,6 +836,7 @@ void calibrationCommand(const Command &command, Settings &settings, bool ready, 
 // releases scheduled output. Transport loss also resets the session ID
 // watermark.
 void stop(int64_t now, const char *reason = nullptr, bool lost = false) {
+  if (reason) Serial.printf("Piano playback stopped: %s\n", reason);
   releaseFreePlay();
   if (buffer.state != State::Idle) {
     if (reason) report(NoticeType::Fault, now, reason);
