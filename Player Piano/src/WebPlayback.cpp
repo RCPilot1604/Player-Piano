@@ -107,6 +107,8 @@ PendingProfile activeProfile;
 PendingProfile stagedProfile;
 size_t stagedBytes = 0;
 uint32_t stagedCrc = 0;
+uint32_t committedProfileId = 0;
+size_t committedProfileBytes = 0;
 CalibrationNotice probe;
 CalibrationNotice lastProbeReply{};
 bool lastProbeReplyValid = false;
@@ -320,6 +322,7 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     stagedProfile.format = 2;
     stagedBytes = 0;
     stagedCrc = data["crc32"].as<uint32_t>();
+    committedProfileId = 0;
     std::memset(&stagedProfile.waveform, 0, sizeof(stagedProfile.waveform));
     profileReply(id, 0);
     return;
@@ -329,11 +332,13 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
     const char *encoded = data["hex"] | "";
     const size_t count = strlen(encoded);
     if (id != stagedProfile.id || !id || !data["offset"].is<uint16_t>() ||
-        data["offset"].as<uint16_t>() != stagedBytes || !count || count > 384 ||
-        count % 2 || stagedBytes + count / 2 > sizeof(stagedProfile.waveform)) {
+        !count || count > 384 || count % 2 ||
+        data["offset"].as<uint16_t>() > stagedBytes ||
+        data["offset"].as<uint16_t>() + count / 2 > sizeof(stagedProfile.waveform)) {
       profileReply(id, stagedBytes, false, "Invalid profile chunk");
       return;
     }
+    const size_t offset = data["offset"].as<uint16_t>();
     auto *bytes = reinterpret_cast<uint8_t *>(&stagedProfile.waveform);
     for (size_t i = 0; i < count; i += 2) {
       const int high = hexDigit(encoded[i]);
@@ -342,20 +347,32 @@ void socketEvent(socketIOmessageType_t type, uint8_t *payload, size_t length) {
         profileReply(id, stagedBytes, false, "Invalid profile hex");
         return;
       }
-      bytes[stagedBytes + i / 2] = high * 16 + low;
+      const auto value = static_cast<uint8_t>(high * 16 + low);
+      if (offset < stagedBytes) {
+        if (offset + count / 2 > stagedBytes || bytes[offset + i / 2] != value) {
+          profileReply(id, stagedBytes, false, "Invalid repeated profile chunk");
+          return;
+        }
+      } else bytes[offset + i / 2] = value;
     }
-    stagedBytes += count / 2;
-    profileReply(id, stagedBytes);
+    if (offset == stagedBytes) stagedBytes += count / 2;
+    profileReply(id, offset + count / 2);
     return;
   }
   if (strcmp(name, "pianoProfileCommit") == 0) {
     const uint32_t id = data["id"];
+    if (id && id == committedProfileId && id != stagedProfile.id) {
+      profileReply(id, committedProfileBytes, true);
+      return;
+    }
     if (id != stagedProfile.id || !id || stagedBytes != sizeof(stagedProfile.waveform) ||
         waveformCrc(reinterpret_cast<const uint8_t *>(&stagedProfile.waveform), stagedBytes) != stagedCrc ||
         !validWaveform(stagedProfile.waveform) || xQueueOverwrite(profiles, &stagedProfile) != pdTRUE) {
       profileReply(id, stagedBytes, false, "Invalid waveform profile");
       return;
     }
+    committedProfileId = id;
+    committedProfileBytes = stagedBytes;
     stagedProfile.id = 0;
     profileReply(id, stagedBytes, true);
     return;
