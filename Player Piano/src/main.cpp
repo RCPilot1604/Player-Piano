@@ -316,11 +316,17 @@ void ScheduleOff(uint8_t id, uint64_t TD) {
   }
 }
 #ifdef PCA_CONNECTED
-static bool initializeBoard(PCA9635 &board) {
-  if (board.configure(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE) != PCA963X_OK) return false;
+static bool initializeBoard(PCA9635 &board, const char *name) {
+  if (board.configure(PCA963X_MODE1_NONE, PCA963X_MODE2_TOTEMPOLE) != PCA963X_OK) {
+    Serial.printf("PCA9635 %s configuration failed\n", name);
+    return false;
+  }
   constexpr uint8_t allChannelsPwm = 0b10101010;
   for (uint8_t reg = 0; reg < 4; ++reg) {
-    if (board.writeLedOut(reg, allChannelsPwm) != PCA963X_OK) return false;
+    if (board.writeLedOut(reg, allChannelsPwm) != PCA963X_OK) {
+      Serial.printf("PCA9635 %s LEDOUT%u write failed\n", name, reg);
+      return false;
+    }
   }
   return true;
 }
@@ -347,7 +353,9 @@ static bool zeroActuators() {
     ok = (board_five.writeN(0, zero, sizeof(zero)) == PCA963X_OK) && ok;
   #endif
   #ifdef BOARD_SIX
-    ok = (board_six.writeN(0, zero, sizeof(zero)) == PCA963X_OK) && ok;
+    const bool boardSixCleared = board_six.writeN(0, zero, sizeof(zero)) == PCA963X_OK;
+    if (!boardSixCleared) Serial.println("PCA9635 0x45 output clear failed");
+    ok = boardSixCleared && ok;
   #endif
   return ok;
 #else
@@ -408,25 +416,26 @@ void setup() {
 #ifdef PCA_CONNECTED
   bool driverModesReady = true;
   #ifdef BOARD_ONE
-    driverModesReady = initializeBoard(board_one) && driverModesReady;
+    driverModesReady = initializeBoard(board_one, "0x40") && driverModesReady;
   #endif
   #ifdef BOARD_TWO
-    driverModesReady = initializeBoard(board_two) && driverModesReady;
+    driverModesReady = initializeBoard(board_two, "0x41") && driverModesReady;
   #endif
   #ifdef BOARD_THREE
-    driverModesReady = initializeBoard(board_three) && driverModesReady;
+    driverModesReady = initializeBoard(board_three, "0x42") && driverModesReady;
   #endif
   #ifdef BOARD_FOUR
-    driverModesReady = initializeBoard(board_four) && driverModesReady;
+    driverModesReady = initializeBoard(board_four, "0x43") && driverModesReady;
   #endif
   #ifdef BOARD_FIVE
-    driverModesReady = initializeBoard(board_five) && driverModesReady;
+    driverModesReady = initializeBoard(board_five, "0x44") && driverModesReady;
   #endif
   #ifdef BOARD_SIX
-    driverModesReady = initializeBoard(board_six) && driverModesReady;
+    driverModesReady = initializeBoard(board_six, "0x45") && driverModesReady;
   #endif
   delay(100);
   actuatorsInitialized = zeroActuators() && driverModesReady;
+  if (!actuatorsInitialized) Serial.println("PCA9635 startup failed; actuator power remains off");
 #ifdef SERIAL_DEBUG_PCA
   Serial.println("Done setting up PCA9635");
 #endif
@@ -446,7 +455,7 @@ void setup() {
   Serial.println(actuatorsInitialized ? "ON" : "OFF");
 #endif
 #endif
-  webPlayback::begin();
+  webPlayback::begin(actuatorsInitialized);
 }
 // Maps a MIDI note to its enabled PCA9635 board and reversed channel order,
 // then writes the duty cycle over I2C.
@@ -484,7 +493,15 @@ void writeNotePwm(uint8_t midiId, uint8_t pwm) {
 #endif
 #ifdef BOARD_SIX
   if (midiId >= mySettings.BOARD_6_MIN_ID && midiId <= mySettings.BOARD_6_MAX_ID) {
-    board_six.write1(mySettings.BOARD_6_MAX_ID - midiId, pwm);
+    // Each board starts at channel 15. BOARD_SIX uses only the first eight
+    // positions of that 16-channel span: MIDI 101 -> 15, MIDI 108 -> 8.
+    const uint8_t channel = 15 - (midiId - mySettings.BOARD_6_MIN_ID);
+#ifdef PIANO_PLAYBACK_TRACE
+    Serial.printf("boardSixPwm,%u,%u,%u\n", midiId, channel, pwm);
+#endif
+    if (board_six.write1(channel, pwm) != PCA963X_OK) {
+      Serial.printf("PCA9635 0x45 channel %u PWM write failed\n", channel);
+    }
     return;
   }
 #endif

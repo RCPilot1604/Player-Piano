@@ -31,9 +31,9 @@ bool Note::getPendingActivationHoldAt(uint64_t now, uint64_t &holdAt) {
   const auto surge = commandList.end() - 3;
   const auto velocity = surge + 1;
   const auto hold = surge + 2;
-  if (surge->getRunAt() != lastScheduledAt || surge->getPwm() != mySettings.ON_PWM ||
-      velocity->getRunAt() != lastScheduledAt + mySettings.STARTUP_DURATION ||
-      hold->getRunAt() < velocity->getRunAt() || hold->getPwm() != mySettings.HOLD_PWM) {
+  if (surge->getRunAt() != lastScheduledAt ||
+      velocity->getRunAt() < surge->getRunAt() ||
+      hold->getRunAt() < velocity->getRunAt()) {
     return false;
   }
 
@@ -44,6 +44,37 @@ bool Note::getPendingActivationHoldAt(uint64_t now, uint64_t &holdAt) {
 // in local milliseconds.
 void Note::scheduleOn(uint8_t vel, uint64_t TD){
   if(vel > mySettings.MIDI_MIN_VELOCITY){ //velocity has to be larger than the MIN_VELOCITY
+#ifdef PIANO_WEBSOCKET
+    if (const auto *profile = mySettings.waveformProfile) {
+      const auto &key = profile->keys[midiId - mySettings.MIN_NOTE_ID];
+      if (key.active) {
+        const uint8_t low = key.min <= key.max && key.max <= 127 ? key.min : minVelocity;
+        const uint8_t high = key.min <= key.max && key.max <= 127 ? key.max : maxVelocity;
+        const uint8_t mapped = low + static_cast<uint16_t>(vel) * (high - low) / 127;
+        const uint32_t scaled = static_cast<uint32_t>(mapped) * mySettings.getVolumeScaler() *
+          (Settings::waveformKnots - 1);
+        const uint32_t position = scaled / 100;
+        const uint32_t index = position / 127;
+        const uint32_t remainder = position % 127;
+        const auto &a = key.points[index];
+        const auto &b = key.points[index < Settings::waveformKnots - 1 ? index + 1 : index];
+        const auto mix = [remainder](uint8_t low, uint8_t high) -> uint8_t {
+          return (low * (127 - remainder) + high * remainder + 63) / 127;
+        };
+        const uint8_t surgePwm = mix(a.surgePwm, b.surgePwm);
+        const uint8_t surgeMs = mix(a.surgeMs, b.surgeMs);
+        const uint8_t velocityPwm = mix(a.velocityPwm, b.velocityPwm);
+        const uint8_t velocityMs = mix(a.velocityMs, b.velocityMs);
+        const uint8_t holdPwm = mix(a.holdPwm, b.holdPwm);
+        commandList.push_back(Commands(surgePwm, TD));
+        commandList.push_back(Commands(velocityPwm, TD + surgeMs));
+        commandList.push_back(Commands(holdPwm, TD + surgeMs + velocityMs));
+        setLastScheduledState(true, TD);
+        setLastBounceBackState(false);
+        return;
+      }
+    }
+#endif
     uint8_t scaledVel = calculateVelocity(vel);
     int duration = velocityDuration(scaledVel);
     int mappedPwm = calculatePWM(scaledVel);
@@ -63,6 +94,21 @@ void Note::scheduleOff(uint64_t TD){
 // Queues a short bounceback waveform beginning at TD. It includes its own
 // release, so it can fit a short strike window without a separate Note Off.
 void Note::scheduleBB(int pwm, uint64_t TD){
+#ifdef PIANO_WEBSOCKET
+  if (const auto *profile = mySettings.waveformProfile) {
+    const auto &key = profile->keys[midiId - mySettings.MIN_NOTE_ID];
+    if (key.bounceActive) {
+      const auto &wave = key.bounce;
+      commandList.push_back(Commands(wave.surgePwm, TD));
+      commandList.push_back(Commands(wave.velocityPwm, TD + wave.surgeMs));
+      const uint64_t end = TD + wave.surgeMs + wave.velocityMs;
+      commandList.push_back(Commands(mySettings.MIN_PWM, end));
+      setLastScheduledState(false, end);
+      setLastBounceBackState(true);
+      return;
+    }
+  }
+#endif
   //Serial.println("Schedule Bounce Back");
   commandList.push_back(Commands(mySettings.BB_ON_PWM, TD)); //schedule the command for high current rush
   commandList.push_back(Commands(pwm, TD+mySettings.BB_STARTUP_DURATION)); //schedule the command for velocity stroke
@@ -88,6 +134,13 @@ uint8_t Note::calculateVelocity(byte midiVelocity){
   uint8_t low = minVelocity;
   uint8_t high = maxVelocity;
 #ifdef PIANO_WEBSOCKET
+  if (const auto *profile = mySettings.waveformProfile) {
+    const auto &key = profile->keys[midiId - mySettings.MIN_NOTE_ID];
+    if (key.min <= key.max && key.max <= 127) {
+      return key.min + static_cast<uint32_t>(midiVelocity) * mySettings.getVolumeScaler() *
+        (key.max - key.min) / (127 * 100);
+    }
+  }
   if (const auto *profile = mySettings.acousticProfile) {
     const auto &key = profile->keys[midiId - mySettings.MIN_NOTE_ID];
     const bool manual = key.min <= key.max && key.max <= 127;
