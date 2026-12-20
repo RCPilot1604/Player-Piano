@@ -5,18 +5,20 @@ The ESP32 serves its firmware update page over HTTPS on port 8443. It uses the i
 ## First installation over USB
 
 1. Back up the existing calibration. Choose the ESP32's IPv4 address. It can come from a router reservation or an unused static address outside the DHCP pool. Use the same address for the TLS certificate and the update page.
-2. From the inner `Player Piano` directory, create the ignored `include/Passwords.h`. Set `PIANO_WIFI_SSID`, `PIANO_WIFI_PASSWORD`, and `PIANO_SERVER_HOST` to local values as C++ string macros. `PIANO_SERVER_HOST` is a hostname or IP without a scheme. Set `PIANO_SERVER_PORT` if the Socket.IO port differs from 1234. An empty playback host allows OTA while the playback server is unavailable.
-3. Generate the local certificate and update token. Use the piano's address and gateway in place of the examples. Omit `--gateway` to keep DHCP, or set `--prefix-length` for a static subnet other than /24. If OpenSSL is outside `PATH`, pass `--openssl` with its executable path.
+2. From the inner `Player Piano` directory, copy [`include/Passwords.h.example`](Player%20Piano/include/Passwords.h.example) to the ignored `include/Passwords.h`. Set `PIANO_WIFI_SSID`, `PIANO_WIFI_PASSWORD`, and `PIANO_SERVER_HOST` to local values as C++ string macros. `PIANO_SERVER_HOST` is a hostname or IP without a scheme. Set `PIANO_SERVER_PORT` to your server's Socket.IO port. The server repository's Docker Compose setup defaults to 8080. An empty playback host allows OTA while the playback server is unavailable.
+3. Generate the local certificate and update token. Enter the piano's IPv4 address and your router's LAN IPv4 address when prompted. Omit `--gateway $gatewayIp` from the command to keep DHCP, or set `--prefix-length` for a static subnet other than /24. If OpenSSL is outside `PATH`, pass `--openssl` with its executable path.
 
    ```powershell
-   python tools/provision_ota.py 192.0.2.10 --gateway 192.0.2.1
+   $pianoIp = Read-Host 'ESP32 IPv4 address'
+   $gatewayIp = Read-Host 'Router LAN IPv4 address'
+   python tools/provision_ota.py $pianoIp --gateway $gatewayIp
    pio run -e esp32doit-devkit-v1-websocket-provision -t upload --upload-port COM5
    pio device monitor -e esp32doit-devkit-v1-websocket-provision
    ```
 
    Replace `COM5` with the ESP32 serial port. Use the regular upload target so the calibration partition stays intact. The monitor reports the connected address and when the HTTPS listener starts.
 
-4. Trust `.pio/ota-provision/ca.pem` in the upload computer's browser or operating system. Use the token in `.pio/ota-provision/token.txt`. Keep the provisioning directory, generated header, and USB provisioning build local. The certificate covers the reserved IP and is valid for one year. To replace credentials, archive the ignored provisioning directory and header, generate replacements, and run the USB provisioning build again.
+4. Trust `.pio/ota-provision/ca.pem` on the upload computer so the browser can verify the ESP32's HTTPS certificate. Enter the token from `.pio/ota-provision/token.txt` to authorize each upload. Use both files from the provisioning run that produced the USB image flashed to the ESP32. Keep the provisioning directory, generated header, and USB provisioning build local. The certificate covers the reserved IP and is valid for one year. To replace credentials, archive the ignored provisioning directory and header, generate replacements, and run the USB provisioning build again.
 
 ## Upload an application image
 

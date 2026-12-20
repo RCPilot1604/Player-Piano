@@ -19,12 +19,8 @@ struct Event {
   uint8_t velocity;  // Zero means Note Off.
 };
 
-// Tracks whether the buffer is idle, collecting events, waiting for its local
-// start, or advancing through the score.
-enum class State { Idle, Buffering, Armed, Playing };
-// Distinguishes accepted or stale input from protocol errors and local timing
-// failures.
-enum class Result { Accepted, Ignored, Fault, BufferExhausted, MissedDeadline };
+enum class State { Idle, Buffering, Armed, Playing, Rebuffering };
+enum class Result { Accepted, Ignored, Fault, MissedDeadline };
 
 // Bridges network batches and local playback deadlines. A fixed-size ring keeps
 // memory bounded and lets the Arduino loop dispatch without doing network I/O.
@@ -75,7 +71,8 @@ public:
   // has buffered to start reliably.
   bool arm(int64_t now) {
     const int64_t needed = startPosition + prebufferUs;
-    if (state != State::Buffering || throughUs < (needed < durationUs ? needed : durationUs)) return false;
+    if ((state != State::Buffering && state != State::Rebuffering) ||
+        throughUs < (needed < durationUs ? needed : durationUs)) return false;
     startClock = now + lookaheadUs;
     state = State::Armed;
     return true;
@@ -87,22 +84,30 @@ public:
   // promised complete coverage.
   int64_t bufferedThrough() const { return throughUs; }
 
-  // Returns the current score offset in microseconds, clamped to the end of the
-  // score.
+  // Returns the current score offset in microseconds, clamped to certified coverage.
   int64_t position(int64_t now) const {
     if (state != State::Playing || now < startClock) return startPosition;
     const int64_t time = startPosition + now - startClock;
-    return time < durationUs ? time : durationUs;
+    return time < throughUs ? time : throughUs;
+  }
+
+  // Freeze at the last certified score time once its events have been handed
+  // off. Keep partial batches so recovery never replays already dispatched notes.
+  bool pauseForRefill(int64_t now) {
+    if (state != State::Playing || throughUs == durationUs ||
+        (length && queue[head].atUs <= throughUs) ||
+        now <= startClock + throughUs - startPosition) return false;
+    startPosition = throughUs;
+    state = State::Rebuffering;
+    return true;
   }
 
   // Hands imminent events to the actuator scheduler with absolute local
-  // deadlines in microseconds. Reports when score coverage runs out or an event
-  // is already late.
+  // deadlines in microseconds. Reports when an event is already late.
   template<class Schedule>
   Result dispatch(int64_t now, Schedule schedule) {
     if (state != State::Armed && state != State::Playing) return Result::Ignored;
     if (now >= startClock) state = State::Playing;
-    if (throughUs < durationUs && startPosition + now - startClock >= throughUs) return Result::BufferExhausted;
     while (length && queue[head].atUs <= throughUs) {
       const Event &event = queue[head];
       const int64_t deadline = startClock + event.atUs - startPosition;
