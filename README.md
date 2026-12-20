@@ -46,7 +46,7 @@ The server invites registration with `pianoIdentify`. The device replies with `d
 
 The 1,024-event ring buffer requires 500 ms of score buffered before arming, or coverage to the end for shorter passages. Arming sets the local start 200 ms in the future. The deadline for an event is the local start plus its score timestamp minus the session’s score start position. The buffer dispatches events to the mechanical scheduler within the 200 ms lookahead, converting microsecond deadlines to the scheduler’s millisecond units. The device reports progress with `deviceStatus`.
 
-A bad sequence or full queue, exhausted buffer, missed deadline, lost transport, or 1.5 s heartbeat timeout stops playback and releases active outputs. Pause uses `pianoStop`, and resume or a playing seek uses a new session ID. This checkout advertises song playback protocol v1. Browser free play requires a firmware build that explicitly advertises that capability.
+When confirmed score coverage runs out, the ESP32 freezes at the last covered position, releases held keys, and reports `rebuffering`. After another 500 ms of score arrives, or coverage reaches the end, the ESP32 arms a new local start for the same session. A prolonged refill stall, bad sequence, full queue, missed deadline, lost transport, or 1.5 s heartbeat timeout still stops playback and releases active outputs. Pause uses `pianoStop`, and resume or a playing seek uses a new session ID. This checkout advertises song playback protocol v1. Browser free play requires a firmware build that explicitly advertises that capability.
 
 ## Hardware mapping
 

@@ -15,7 +15,7 @@ The ESP32 receives scheduled MIDI events over Socket.IO. The browser provides tu
 | Module | Responsibility |
 | --- | --- |
 | [`src/main.cpp`](../Player%20Piano/src/main.cpp) | Owns startup, the scheduling loop, I²C output, and power-enable GPIO. The actuator interlock checks playback and calibration activity before acquiring maintenance and holds GPIO 25 low during OTA. |
-| `WebPlayback` | Uses Socket.IO and ArduinoJson on a separate FreeRTOS task. A bounded command queue feeds the playback loop, which owns the session and PWM state. |
+| `WebPlayback` | Uses Socket.IO and ArduinoJson on a separate FreeRTOS task. A bounded command queue feeds the playback loop, which owns the session and PWM state. On a score underrun the loop freezes its clock, releases held keys, and reports `rebuffering`. It arms the same session after receiving 500 ms of additional score coverage or coverage to the end. |
 | [`Note`](../Player%20Piano/src/Note.cpp) | Holds the MIDI ID, per-key velocity limits, current and scheduled state, and a command vector. Maps incoming velocity through per-key bounds and the global volume scaler to PWM. Expands a strike into surge, velocity and hold phases, and a bounceback into a shorter sequence that ends in a release. |
 | [`Commands`](../Player%20Piano/src/Commands.cpp) | Stores the PWM value and execution time of one actuator step. |
 | [`Settings`](../Player%20Piano/include/Settings.h) | Holds the MIDI range, board address ranges, timing, PWM limits, runtime volume and PWM calibration, and solenoid enable state. The scheduling lookahead is 200 ms and the configured bounceback waveform is 30 ms. |

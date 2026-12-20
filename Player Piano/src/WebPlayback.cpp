@@ -28,7 +28,7 @@ namespace {
 enum class CommandType { Prepare, Batch, Arm, Stop, Volume, Heartbeat, CalibrationInfo, Probe, WaveformProbe, BounceProbe, WaveformBounceProbe, CancelProbe };
 enum class FreePlayCommand : uint8_t { None, Key, Stop, Heartbeat };
 // Identifies playback status updates sent from the loop to the network task.
-enum class NoticeType { Armed, Playing, Ended, Fault };
+enum class NoticeType { Armed, Playing, Ended, Fault, Rebuffering };
 
 // Carries one validated network command across the bounded queue to the
 // playback loop. a and b carry timing values specific to the command type.
@@ -159,6 +159,9 @@ void trace(const char *kind, uint32_t id, uint32_t value, uint8_t note = 0,
 #endif
 int64_t lastHeartbeat = 0;
 int64_t lastReport = 0;
+constexpr int64_t refillTimeoutUs = 5000000;
+int64_t refillStartedAt = 0;
+bool releaseForRefill = false;
 
 // Takes a scheduler-side status snapshot. Lifecycle notices can displace an
 // older queued notice when the queue is full.
@@ -170,7 +173,8 @@ void report(NoticeType type, int64_t now, const char *reason = nullptr) {
 #endif
                       reason};
   // Periodic progress may be dropped when the network task is busy.
-  if (xQueueSend(notices, &notice, 0) != pdTRUE && type != NoticeType::Playing) {
+  if (xQueueSend(notices, &notice, 0) != pdTRUE &&
+      type != NoticeType::Playing && type != NoticeType::Rebuffering) {
     Notice discarded;
     xQueueReceive(notices, &discarded, 0);
     xQueueSend(notices, &notice, 0);
@@ -639,6 +643,7 @@ void networkTask(void *) {
         switch (notice.type) {
           case NoticeType::Armed: data["state"] = "armed"; break;
           case NoticeType::Playing: data["state"] = "playing"; break;
+          case NoticeType::Rebuffering: data["state"] = "rebuffering"; break;
           case NoticeType::Ended: data["state"] = "ended"; break;
           case NoticeType::Fault:
             data["state"] = "fault";
@@ -843,6 +848,17 @@ void stop(int64_t now, const char *reason = nullptr, bool lost = false) {
     ReleasePlayback();
   }
   buffer.clear(lost);
+  releaseForRefill = false;
+}
+
+// Check against the old coverage before accepting a late batch, so notes in
+// that batch are timed from the resumed clock rather than already overdue.
+void pauseForRefill(int64_t now) {
+  if (!buffer.pauseForRefill(now)) return;
+  refillStartedAt = now;
+  releaseForRefill = true;
+  report(NoticeType::Rebuffering, now);
+  lastReport = now;
 }
 }  // namespace
 
@@ -943,6 +959,7 @@ void poll(Settings &settings) {
         finishProbe("Playback started");
         releaseFreePlay();
         if (replacing) ReleasePlayback();
+        releaseForRefill = false;
         settings.acousticProfile = nullptr;
         settings.waveformProfile = nullptr;
         if (command.count && xQueuePeek(profiles, &activeProfile, 0) == pdTRUE &&
@@ -960,6 +977,7 @@ void poll(Settings &settings) {
       lastHeartbeat = now;
       switch (command.type) {
         case CommandType::Batch: {
+          pauseForRefill(now);
           const Result accepted = buffer.append(command.id, command.sequence, command.a, command.events, command.count);
           if (accepted == Result::Fault) {
             stop(now, "Piano rejected a note batch");
@@ -972,10 +990,11 @@ void poll(Settings &settings) {
           break;
         }
         case CommandType::Arm:
+          if (buffer.state != State::Buffering) break;
           if (buffer.arm(now)) {
             report(NoticeType::Armed, now);
             lastReport = now;
-          } else if (buffer.state == State::Buffering) {
+          } else {
             stop(now, "Piano prebuffer is incomplete");
           }
           break;
@@ -1006,6 +1025,18 @@ void poll(Settings &settings) {
     stop(now, "Piano heartbeat timed out");
     return;
   }
+  if (buffer.state == State::Rebuffering) {
+    if (!releaseForRefill && buffer.arm(now)) {
+      report(NoticeType::Armed, now);
+      lastReport = now;
+    } else if (now - refillStartedAt >= refillTimeoutUs) {
+      stop(now, "Piano did not receive enough music to resume");
+      return;
+    } else if (now - lastReport >= 100000) {
+      report(NoticeType::Rebuffering, now);
+      lastReport = now;
+    }
+  }
   const State previousState = buffer.state;
   const Result dispatched = buffer.dispatch(now, [](const Event &event, int64_t deadline) {
 #ifdef PIANO_PLAYBACK_TRACE
@@ -1015,15 +1046,12 @@ void poll(Settings &settings) {
     if (!event.velocity) ScheduleOff(event.note, deadlineMs);
     else if (!muted) ScheduleOn(event.note, event.velocity, deadlineMs);
   });
-  if (dispatched == Result::BufferExhausted) {
-    stop(now, "Piano playback buffer exhausted");
-    return;
-  }
   if (dispatched == Result::MissedDeadline) {
     stop(now, "Piano missed a note deadline");
     return;
   }
 
+  pauseForRefill(now);
   if (buffer.state == State::Playing && (previousState != State::Playing || now - lastReport >= 100000)) {
     report(NoticeType::Playing, now);
     lastReport = now;
@@ -1042,6 +1070,11 @@ void recordOutput(uint8_t note, uint8_t pwm, uint64_t deadlineMs) {
 // steps, then reports completion and releases the session.
 void finishFrame() {
   const int64_t now = esp_timer_get_time();
+  // Give PWM steps at the coverage boundary time to run before releasing held keys.
+  if (releaseForRefill && now - refillStartedAt >= 1000) {
+    ReleasePlayback();
+    releaseForRefill = false;
+  }
   // PWM commands use millisecond deadlines rounded up. Give the final tick that same deadline.
   if (now >= 1000 && buffer.atEnd(now - 1000)) {
     report(NoticeType::Ended, now);
