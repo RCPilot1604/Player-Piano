@@ -471,15 +471,7 @@ bool configureWifiAddress() {
 
 const char *wifiSsid() { return configured ? config.ssid : ""; }
 const char *wifiPassword() { return configured ? config.wifiPassword : ""; }
-const char *playbackHost() {
-  if (!configured) return "";
-#ifdef PIANO_LOCAL_CALIBRATION_SERVER
-  // Trial branches connect to the calibration server running on this PC.
-  return "192.168.0.38";
-#else
-  return config.playbackHost;
-#endif
-}
+const char *playbackHost() { return configured ? config.playbackHost : ""; }
 unsigned playbackPort() { return configured ? config.playbackPort : 1234; }
 
 void networkConnected(bool connected) {
