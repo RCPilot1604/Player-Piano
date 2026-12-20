@@ -19,24 +19,43 @@ cd "Player Piano"
 pio run -e esp32doit-devkit-v1-websocket -e esp32doit-devkit-v1-websocket-trace
 ```
 
-See [Direct-IP firmware updates](OTA.md) for the first USB installation, browser uploads, and bench checks.
+## Connect the ESP32
+
+1. In the inner `Player Piano/` directory, copy
+   [`include/Passwords.h.example`](Player%20Piano/include/Passwords.h.example)
+   to `include/Passwords.h`.
+2. Replace the Wi-Fi name and password placeholders. Set `PIANO_SERVER_HOST`
+   to the NAS or Pi LAN IP, without `http://` or a port. Set
+   `PIANO_SERVER_PORT` to the server's Socket.IO port. The server repo's
+   Docker Compose setup uses `8080` by default, or the value of
+   `PIANO_WEB_PORT` if you changed it.
+3. Follow the [first installation over USB](OTA.md#first-installation-over-usb)
+   to provision and upload the WebSocket firmware. Keep the filled-in header
+   and generated OTA credentials local. Check the browser for a connected
+   piano before playing.
+
+If you use an HTTPS reverse proxy for browser access, keep the ESP32 connected
+to the local HTTP endpoint. See [Direct-IP firmware updates](OTA.md) for
+subsequent uploads and bench checks.
 
 ## From MIDI to a key strike
 
 ```mermaid
 flowchart LR
-    WiFi["Socket.IO network task"] --> I["FreeRTOS queue"]
-    I --> B["PlaybackBuffer on Arduino loop"]
-    B --> S["ScheduleOn / ScheduleOff"]
-    S --> Q["Per-key PWM commands"]
-    Q --> P["PCA9635 over I²C"]
-    P --> K["MOSFET and solenoid"]
+    MIDI["MIDI file"] --> Server["Server parses and batches score events"]
+    Server --> WiFi["ESP32 Socket.IO network task"]
+    WiFi --> Queue["FreeRTOS command queue"]
+    Queue --> Buffer["PlaybackBuffer on the Arduino loop"]
+    Buffer --> Scheduler["ScheduleOn / ScheduleOff"]
+    Scheduler --> Note["Note queues timed PWM steps"]
+    Note --> PWM["PCA9635 over I²C"]
+    PWM --> Key["MOSFET and solenoid"]
 ```
 
-1. **Input and timing.** Wi-Fi receives future score events and assigns deadlines from a local playback start time. The browser provides calibration and test strikes.
-2. **Mechanical scheduling.** `ScheduleOn` and `ScheduleOff` look at a key’s current and last scheduled state. A repeat needs time for the key to strike and return. Given enough space, the scheduler can move a queued release to make room. For some short notes it substitutes a bounceback, a short strike that releases promptly. It can also discard or revise conflicting commands when the requested motion will not fit.
-3. **PWM and calibration.** A `Note` expands a normal strike into a startup pulse, a velocity-dependent phase, and a hold until release. The velocity-dependent phase uses the per-key velocity bounds, firmware PWM range, and volume scaler. A bounceback has its own 30 ms waveform and ends at zero PWM. The firmware loads existing per-key velocity bounds from NVS. Use the web app’s calibration panel for tuning and test strikes with the WebSocket build.
-4. **Output and release.** The Arduino loop executes due `Commands` against the ESP32 clock, writes PWM, and updates key state. If a key is still held with no release scheduled after 10 seconds, the loop schedules an off command. Web playback also clears queued commands and releases active outputs when its session stops or fails.
+1. **Score events and timing.** The server parses the MIDI file and sends timestamped note events with the score position covered by each batch, including rests. The ESP32 buffers them on the Arduino loop and converts score timestamps to deadlines on its own clock. Velocity zero becomes a release. Muting suppresses new strikes and releases active outputs.
+2. **Mechanical scheduling.** `ScheduleOn` and `ScheduleOff` use the key’s current and queued state. The scheduler can move a release to make room for a repeat, substitute a short self-releasing strike called a bounceback, or drop a conflicting event when the mechanism needs more time.
+3. **Strike waveform.** A normal strike queues a startup pulse, a velocity-dependent phase, and a hold until release. For a key with a calibrated waveform in the current song session, the firmware uses per-key velocity limits and shared volume to interpolate PWM values and phase durations between the profile’s calibration points. A calibrated bounceback can use its own short waveform. Otherwise, the firmware uses its built-in waveforms, including a 30 ms bounceback. Velocity mapping can still use an acoustic profile supplied for that session or the per-key limits stored on the ESP32.
+4. **Output and recovery.** The Arduino loop writes each due PWM value over I²C and updates the key state. It schedules a release after 10 seconds when a note is still scheduled on. If the score buffer runs out during playback, the firmware freezes at the last covered score position, clears pending strikes, and releases held keys. It resumes the same session after receiving another 500 ms of score coverage or enough coverage to reach the end. A stalled refill or lost connection stops playback and releases the outputs.
 
 ## Wi-Fi session and clock
 
@@ -50,7 +69,7 @@ When confirmed score coverage runs out, the ESP32 freezes at the last covered po
 
 ## Hardware mapping
 
-The design spans MIDI 21–108 (A0–C8). This checkout enables five PCA9635 boards in [`main.cpp`](Player%20Piano/src/main.cpp). The sixth range exists in [`Settings.h`](Player%20Piano/include/Settings.h) and is disabled in the default build.
+The design spans MIDI 21–108 (A0–C8). All six PCA9635 boards are enabled in [`main.cpp`](Player%20Piano/src/main.cpp). The note ranges are defined in [`Settings.h`](Player%20Piano/include/Settings.h).
 
 | Board | I²C address | MIDI notes | Default |
 | --- | --- | --- | --- |
@@ -59,9 +78,9 @@ The design spans MIDI 21–108 (A0–C8). This checkout enables five PCA9635 boa
 | 3 | `0x42` | 53–68 | Enabled |
 | 4 | `0x43` | 69–84 | Enabled |
 | 5 | `0x44` | 85–100 | Enabled |
-| 6 | `0x45` | 101–108 | Disabled |
+| 6 | `0x45` | 101–108 | Enabled |
 
-Each board maps a note to `highest MIDI note on board - note`, so the highest note uses channel 0. The ESP32 uses GPIO 21 and 22 for SDA and SCL. At startup it configures the enabled PCA9635s for PWM, checks their I²C presence, and writes zero to their outputs before setting actuator power on GPIO 25 when all enabled boards respond.
+Boards 1–5 map their lowest note to channel 15 and their highest to channel 0. Board 6 uses channels 15–8 for notes 101–108. The ESP32 uses GPIO 21 and 22 for SDA and SCL. At startup it configures the enabled PCA9635s for PWM, checks their I²C presence, and writes zero to their outputs before setting actuator power on GPIO 25 when all enabled boards respond.
 
 ## Where to read next
 
