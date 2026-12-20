@@ -5,7 +5,7 @@ The ESP32 serves its firmware update page over HTTPS on port 8443. It uses the i
 ## First installation over USB
 
 1. Back up the existing calibration. Choose the ESP32's IPv4 address. It can come from a router reservation or an unused static address outside the DHCP pool. Use the same address for the TLS certificate and the update page.
-2. From the inner `Player Piano` directory, copy [`include/Passwords.h.example`](Player%20Piano/include/Passwords.h.example) to the ignored `include/Passwords.h`. Set `PIANO_WIFI_SSID`, `PIANO_WIFI_PASSWORD`, and `PIANO_SERVER_HOST` to local values as C++ string macros. `PIANO_SERVER_HOST` is a hostname or IP without a scheme. Set `PIANO_SERVER_PORT` to your server's Socket.IO port. The server repository's Docker Compose setup defaults to 8080. An empty playback host allows OTA while the playback server is unavailable.
+2. From the inner `Player Piano` directory, copy [`include/Passwords.h.example`](Player%20Piano/include/Passwords.h.example) to the ignored `include/Passwords.h` and fill in `PIANO_WIFI_SSID` and `PIANO_WIFI_PASSWORD`. The example sets the ESP32’s Socket.IO endpoint to the production NAS at `192.168.0.134:1234`. Open [the piano web app](https://piano.home.arpa/) for browser controls and calibration. The regular and trace builds read the playback host and port saved by the USB provisioning build.
 3. Generate the local certificate and update token. Enter the piano's IPv4 address and your router's LAN IPv4 address when prompted. Omit `--gateway $gatewayIp` from the command to keep DHCP, or set `--prefix-length` for a static subnet other than /24. If OpenSSL is outside `PATH`, pass `--openssl` with its executable path.
 
    ```powershell
